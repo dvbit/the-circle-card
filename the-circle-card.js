@@ -32,7 +32,8 @@ const PRIM_TYPES = [
 const PRIM_PARAMS = {
   1:  [{n:'Angle',k:'p0',min:0,max:360,step:1},{n:'Spread',k:'p1',min:0,max:20,step:1}],
   2:  [{n:'Start°',k:'p0',min:0,max:360,step:1},{n:'End°',k:'p1',min:0,max:360,step:1}],
-  3:  [{n:'End°',k:'p0',min:0,max:360,step:1}],
+  3:  [{n:'Start°',k:'p0',min:0,max:360,step:1},{n:'End°',k:'p1',min:0,max:360,step:1},
+       {n:'Mode (0=solid,1=grad)',k:'p2',min:0,max:1,step:1}],
   4:  [],
   5:  [{n:'Start°',k:'p0',min:0,max:360,step:1},{n:'End°',k:'p1',min:0,max:360,step:1}],
   6:  [{n:'Val 1',k:'p0',min:0,max:1000,step:1},{n:'Val 2',k:'p1',min:0,max:1000,step:1},
@@ -114,7 +115,13 @@ class RingRenderer {
     switch(t) {
       case 1: return this.svgDot(r, haAngle !== null ? haAngle : p[0], p[1], col(0));
       case 2: return this.svgArc(r, p[0], haAngle !== null ? p[0]+haAngle : p[1], col(0));
-      case 3: return this.svgArc(r, 0, haAngle !== null ? haAngle : p[0], col(0));
+      case 3: {
+        const tStart = p[0] || 0;
+        const tEnd = haAngle !== null ? tStart + haAngle : (p[1] || 0);
+        const tMode = p[2] || 0; // 0=solid, 1=gradient
+        if (tMode === 1) return this.svgGradientArc(r, tStart, tEnd, c[0], c[1]||[0,0,0], int_);
+        return this.svgArc(r, tStart, tEnd, col(0));
+      }
       case 4: return this.svgCircle(r, col(0));
       case 5: return this.svgGradientArc(r, p[0], haAngle !== null ? p[0]+haAngle : p[1], c[0], c[1], int_);
       case 6: return this.svgSegments(r, p, c, int_);
