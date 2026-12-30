@@ -23,7 +23,7 @@
  * Ref: docs/SPEC.md in https://github.com/dvbit/the-circle
  */
 
-const CARD_VERSION = '2.2.1';
+const CARD_VERSION = '2.2.2';
 console.info(`[the-circle-card] version ${CARD_VERSION}`);
 
 // Escape text that goes into the HTML templates (names, entity ids).
