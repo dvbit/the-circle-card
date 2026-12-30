@@ -7,17 +7,28 @@
  *   - Visual layer editor (13 primitive types)
  *   - Control layer editor (buzzer, lux_gate, mmwave_gate, ha_presence_gate)
  *   - Direct ESPHome service calls (no intermediate entities)
- *   - Reads config from JSON text sensors
+ *   - Reads the configuration through ESPHome action responses
  *
  * Config:
  *   type: custom:the-circle-card
  *   profiles_entity: sensor.the_circle_profiles_list
- *   config_entity: sensor.the_circle_profile_config
  *   device: the_circle   # ESPHome device name for service prefix
+ *
+ * Data flow (component v2.1+):
+ *   profiles_entity only signals that something changed ({"active":1,"rev":12}).
+ *   The JSON itself comes from the actions <device>_get_profiles and
+ *   <device>_get_profile, because HA rejects states over 255 characters.
  *
  * Ref: HA custom card docs – https://developers.home-assistant.io/docs/frontend/custom-ui/custom-card
  * Ref: The Circle spec – composable LED ring primitives
  */
+
+const CARD_VERSION = '1.2.0';
+console.info(`[the-circle-card] version ${CARD_VERSION}`);
+
+// Escape text that goes into the HTML templates (names, entity ids).
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
+  ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Constants
@@ -81,6 +92,7 @@ class RingRenderer {
     let svg = '';
     // Background rings
     for (let s = 0; s < 3; s++) {
+      if (leds[s] === 0) continue;  // strip not fitted
       svg += `<circle cx="${SVG_CX}" cy="${SVG_CY}" r="${RING_R[s]}" fill="none" stroke="#222244" stroke-width="${RING_W}" opacity="0.5"/>`;
     }
     if (!profile || !profile.s) return svg;
@@ -89,6 +101,7 @@ class RingRenderer {
       const si = strip.i;
       if (si < 0 || si >= 3) continue;
       const r = RING_R[si];
+      if (leds[si] === 0) continue;
       const nl = leds[si] || 100;
       if (!strip.l) continue;
       for (const layer of strip.l) {
@@ -285,38 +298,78 @@ class TheCircleCard extends HTMLElement {
     this._editData = {};      // local edit state for current layer
     this._animFrame = null;
     this._lastRender = 0;
+    this._signal = null;      // last state seen on profiles_entity
+    this._fetchTimer = null;
+    this._error = null;       // shown in the card when reading fails
   }
 
   // ── HA Card lifecycle ──────────────────────────────────────────────
 
   setConfig(config) {
     if (!config.profiles_entity) throw new Error('profiles_entity required');
-    if (!config.config_entity) throw new Error('config_entity required');
     this._config = {
       profiles_entity: config.profiles_entity,
-      config_entity: config.config_entity,
       device: config.device || 'the_circle',
     };
   }
 
   set hass(hass) {
+    const first = !this._hass;
     this._hass = hass;
-    // Parse profiles list sensor
-    const plState = hass.states[this._config.profiles_entity];
-    if (plState && plState.state && plState.state !== 'unknown') {
-      try { this._profiles = JSON.parse(plState.state); } catch(e) {}
+    if (first) this._render();
+
+    // The entity changes with every profile change and at every reconnection:
+    // read the data again only then, so a half-filled form is not redrawn.
+    const signal = hass.states[this._config.profiles_entity]?.state;
+    if (signal !== this._signal) {
+      this._signal = signal;
+      if (signal && signal !== 'unavailable') this._scheduleFetch();
     }
-    // Parse profile config sensor
-    const pcState = hass.states[this._config.config_entity];
-    if (pcState && pcState.state && pcState.state !== 'unknown') {
-      try {
-        const cfg = JSON.parse(pcState.state);
-        if (cfg && cfg.p === this._selProfile) {
-          this._profileCfg = cfg;
-        }
-      } catch(e) {}
+    this._updateLiveValues();
+  }
+
+  // Several changes in a row (a preset script) cause a single read.
+  _scheduleFetch(delay = 300) {
+    clearTimeout(this._fetchTimer);
+    this._fetchTimer = setTimeout(() => this._fetch(), delay);
+  }
+
+  // Calls an action that answers with {data: "<json>"}.
+  // Ref: https://esphome.io/components/api/ (api.respond)
+  async _read(service, data) {
+    const result = await this._hass.callService(
+      'esphome', `${this._config.device}_${service}`, data, undefined, false, true);
+    return JSON.parse(result.response.data);
+  }
+
+  async _fetch() {
+    const wanted = this._selProfile;
+    try {
+      const profiles = await this._read('get_profiles', {});
+      const cfg = await this._read('get_profile', {profile: wanted});
+      if (wanted !== this._selProfile) return;  // another profile was selected meanwhile
+      const same = !this._error &&
+        JSON.stringify([profiles, cfg]) === JSON.stringify([this._profiles, this._profileCfg]);
+      this._error = null;
+      this._profiles = profiles;
+      this._profileCfg = cfg;
+      if (!same) this._render();
+      this._updateLiveValues();
+    } catch (err) {
+      console.error('[the-circle-card] cannot read the profiles', err);
+      this._error = err?.message || String(err);
+      this._render();
     }
-    this._render();
+  }
+
+  // Keep the preview moving: use the current HA states of the bound entities.
+  _updateLiveValues() {
+    for (const strip of this._profileCfg?.s || []) {
+      for (const layer of strip.l || []) {
+        const v = layer.eid ? parseFloat(this._hass.states[layer.eid]?.state) : NaN;
+        if (!Number.isNaN(v)) layer.hv = v;
+      }
+    }
   }
 
   getCardSize() { return 8; }
@@ -325,7 +378,6 @@ class TheCircleCard extends HTMLElement {
   static getStubConfig() {
     return {
       profiles_entity: 'sensor.the_circle_profiles_list',
-      config_entity: 'sensor.the_circle_profile_config',
       device: 'the_circle',
     };
   }
@@ -333,13 +385,12 @@ class TheCircleCard extends HTMLElement {
   // ── Service call helper ────────────────────────────────────────────
 
   _callService(service, data) {
-    if (!this._hass) return;
-    this._hass.callService('esphome', `${this._config.device}_${service}`, data);
+    if (!this._hass) return Promise.resolve();
+    return this._hass.callService('esphome', `${this._config.device}_${service}`, data)
+      .catch((err) => console.error(`[the-circle-card] ${service} failed`, err));
   }
 
-  _requestProfileConfig(profileIdx) {
-    this._callService('get_profile_config', {profile: profileIdx});
-  }
+  _requestProfileConfig() { this._scheduleFetch(0); }
 
   // ── Main render ────────────────────────────────────────────────────
 
@@ -400,13 +451,20 @@ class TheCircleCard extends HTMLElement {
     this._animFrame = requestAnimationFrame(animate);
   }
 
+  connectedCallback() {
+    if (this._hass) this._startAnimation();
+  }
+
   disconnectedCallback() {
+    clearTimeout(this._fetchTimer);
+    this._signal = null;  // read again when the card is shown again
     if (this._animFrame) cancelAnimationFrame(this._animFrame);
   }
 
   // ── Profile Bar ────────────────────────────────────────────────────
 
   _renderProfileBar(profiles) {
+    if (this._error) return `<div class="section">Cannot read the profiles: ${esc(this._error)}</div>`;
     if (!profiles) return '<div class="section">Loading profiles...</div>';
     const active = profiles.active || 0;
     let html = '<div class="profile-bar">';
@@ -416,15 +474,15 @@ class TheCircleCard extends HTMLElement {
       const isActive = i === active;
       const isSel = i === this._selProfile;
       html += `<button class="profile-btn ${isSel ? 'selected' : ''} ${isActive ? 'active' : ''}"
-                data-profile="${i}" title="${name}">
-                ${name.substring(0,8)}${isActive ? ' ●' : ''}
+                data-profile="${i}" title="${esc(name)}">
+                ${esc(name.substring(0,8))}${isActive ? ' ●' : ''}
               </button>`;
     }
     html += '</div>';
     // Rename input for selected profile
     const selName = profiles.profiles[this._selProfile]?.n || '';
     html += `<div class="rename-row">
-      <input type="text" id="profile-name" value="${selName}" maxlength="15" placeholder="Profile name"/>
+      <input type="text" id="profile-name" value="${esc(selName)}" maxlength="15" placeholder="Profile name"/>
       <button id="btn-rename" class="btn-sm">Rename</button>
       <button id="btn-activate" class="btn-sm btn-accent">${this._selProfile === active ? 'Active ✓' : 'Activate'}</button>
     </div>`;
@@ -436,6 +494,8 @@ class TheCircleCard extends HTMLElement {
   _renderStripTabs() {
     let html = '<div class="strip-tabs">';
     for (let s = 0; s < 3; s++) {
+      // A strip that is not fitted reports 0 LEDs
+      if (this._profiles?.leds?.[s] === 0) continue;
       html += `<button class="strip-tab ${s === this._selStrip ? 'selected' : ''}"
                 data-strip="${s}">${STRIP_NAMES[s]}</button>`;
     }
@@ -456,7 +516,7 @@ class TheCircleCard extends HTMLElement {
         <span class="layer-dot" style="background:${color}"></span>
         <span class="layer-idx">${l+1}</span>
         <span class="layer-type">${typeName}</span>
-        ${layerData && layerData.eid ? `<span class="layer-entity">${layerData.eid.split('.').pop()}</span>` : ''}
+        ${layerData && layerData.eid ? `<span class="layer-entity">${esc(layerData.eid.split('.').pop())}</span>` : ''}
       </div>`;
     }
     html += '</div>';
@@ -521,7 +581,7 @@ class TheCircleCard extends HTMLElement {
     // Entity binding
     html += `<div class="editor-row">
         <label>Entity</label>
-        <input type="text" id="entity-id" value="${this._editData.eid ?? entityId}" placeholder="sensor.xxx"/>
+        <input type="text" id="entity-id" value="${esc(this._editData.eid ?? entityId)}" placeholder="sensor.xxx"/>
       </div>
       <div class="editor-row">
         <label>Min</label>
@@ -545,12 +605,12 @@ class TheCircleCard extends HTMLElement {
     let html = '<div class="section-title">Control Layers</div><div class="layers">';
     for (let c = 0; c < 4; c++) {
       const isSel = c === this._selCtrl;
-      // Control layers aren't in the strip-based structure; we'd need
-      // to extend the JSON export. For now show configured state.
+      const saved = this._findControl(cfg, c);
       html += `<div class="layer-row ctrl ${isSel ? 'selected' : ''}" data-ctrl="${c}">
         <span class="layer-dot" style="background:${c===0?'#ffaa00':c===1?'#ffee33':c===2?'#33ccff':'#33ff33'}"></span>
         <span class="layer-idx">C${c+1}</span>
-        <span class="layer-type">${CTRL_NAMES[c]}</span>
+        <span class="layer-type">${CTRL_NAMES[c]}${saved ? ' ✓' : ''}</span>
+        ${saved?.eid ? `<span class="layer-entity">${esc(saved.eid.split('.').pop())}</span>` : ''}
       </div>`;
     }
     html += '</div>';
@@ -560,8 +620,13 @@ class TheCircleCard extends HTMLElement {
     return html;
   }
 
+  _findControl(cfg, slot) {
+    return cfg?.cl?.find((x) => x.i === slot) || null;
+  }
+
   _renderCtrlEditor() {
     const ci = this._selCtrl;
+    const saved = this._findControl(this._profileCfg, ci);
     const type = CTRL_TYPES[ci];
     const pdef = PRIM_PARAMS[type] || [];
 
@@ -569,7 +634,7 @@ class TheCircleCard extends HTMLElement {
       <div class="editor-title">${CTRL_NAMES[ci]}</div>`;
 
     for (const pd of pdef) {
-      const val = this._editData[pd.k] ?? pd.min;
+      const val = this._editData[pd.k] ?? saved?.p?.[parseInt(pd.k[1])] ?? pd.min;
       html += `<div class="editor-row">
         <label>${pd.n}</label>
         <input type="range" min="${pd.min}" max="${pd.max}" step="${pd.step}" value="${val}"
@@ -582,7 +647,7 @@ class TheCircleCard extends HTMLElement {
     if (type === 14 || type === 17) {
       html += `<div class="editor-row">
         <label>Entity</label>
-        <input type="text" id="ctrl-entity-id" value="${this._editData.eid || ''}" placeholder="binary_sensor.xxx"/>
+        <input type="text" id="ctrl-entity-id" value="${esc(this._editData.eid ?? saved?.eid)}" placeholder="binary_sensor.xxx"/>
       </div>`;
     }
 
@@ -613,7 +678,8 @@ class TheCircleCard extends HTMLElement {
         this._selLayer = -1;
         this._selCtrl = -1;
         this._editData = {};
-        this._requestProfileConfig(this._selProfile);
+        this._profileCfg = null;  // do not show the previous profile meanwhile
+        this._requestProfileConfig();
         this._render();
       });
     });
@@ -689,7 +755,6 @@ class TheCircleCard extends HTMLElement {
           strip: this._selStrip,
           layer: this._selLayer,
         });
-        setTimeout(() => this._requestProfileConfig(this._selProfile), 300);
       });
     }
 
@@ -716,7 +781,6 @@ class TheCircleCard extends HTMLElement {
       btnRename.addEventListener('click', () => {
         const name = root.getElementById('profile-name').value;
         this._callService('rename_profile', {profile: this._selProfile, name});
-        setTimeout(() => this._callService('refresh_profiles_list', {}), 300);
       });
     }
 
@@ -740,43 +804,56 @@ class TheCircleCard extends HTMLElement {
     const btnReload = root.getElementById('btn-reload');
     if (btnReload) {
       btnReload.addEventListener('click', () => {
-        this._requestProfileConfig(this._selProfile);
-        this._callService('refresh_profiles_list', {});
+        this._requestProfileConfig();
       });
     }
   }
 
   // ── Apply service calls ────────────────────────────────────────────
 
-  _applyLayer() {
+  async _applyLayer() {
     const root = this.shadowRoot;
-    const type = this._editData.type ?? 0;
-    const colorHex = root.getElementById('color-pick')?.value || '#ffffff';
-    const [r,g,b] = this._hexToRgb(colorHex);
-    const entityId = root.getElementById('entity-id')?.value || '';
-    const vmin = parseFloat(root.getElementById('val-min')?.value || '0');
-    const vmax = parseFloat(root.getElementById('val-max')?.value || '100');
+    const at = {profile: this._selProfile, strip: this._selStrip, layer: this._selLayer};
+    // Whatever was not touched in the editor keeps its saved value
+    const saved = this._findLayer(this._profileCfg, at.strip, at.layer);
+    const type = this._editData.type ?? saved?.t ?? 0;
+    const param = (i) => this._editData[`p${i}`] ?? saved?.p?.[i] ?? 0;
+    const [r, g, b] = this._hexToRgb(root.getElementById('color-pick')?.value || '#ffffff');
 
-    this._callService('configure_layer', {
-      profile: this._selProfile,
-      strip: this._selStrip,
-      layer: this._selLayer,
+    await this._callService('configure_layer', {
+      ...at,
       type: type,
       color_r: r,
       color_g: g,
       color_b: b,
-      param0: this._editData.p0 ?? 0,
-      param1: this._editData.p1 ?? 0,
-      param2: this._editData.p2 ?? 0,
-      param3: this._editData.p3 ?? 0,
-      entity_id: entityId,
-      value_min: vmin,
-      value_max: vmax,
-      intensity: this._editData.int ?? 255,
+      param0: param(0),
+      param1: param(1),
+      param2: param(2),
+      param3: param(3),
+      entity_id: root.getElementById('entity-id')?.value || '',
+      value_min: parseFloat(root.getElementById('val-min')?.value || '0'),
+      value_max: parseFloat(root.getElementById('val-max')?.value || '100'),
+      intensity: this._editData.int ?? saved?.int ?? 255,
     });
 
-    // Refresh config after a short delay
-    setTimeout(() => this._requestProfileConfig(this._selProfile), 500);
+    // configure_layer creates the layer from scratch: put back the other colours
+    // and the threshold, which this editor does not show.
+    if (!saved || type === 0) return;
+    for (let i = 1; i < (saved.c?.length || 0); i++) {
+      const [cr, cg, cb] = saved.c[i];
+      if (cr || cg || cb) {
+        await this._callService('set_layer_color', {...at, color_index: i, r: cr, g: cg, b: cb});
+      }
+    }
+    if (saved.th?.on) {
+      const [c0, c1, c2] = saved.th.c;
+      await this._callService('set_threshold', {
+        ...at, enabled: 1, threshold1: saved.th.t1, threshold2: saved.th.t2,
+        r0: c0[0], g0: c0[1], b0: c0[2],
+        r1: c1[0], g1: c1[1], b1: c1[2],
+        r2: c2[0], g2: c2[1], b2: c2[2],
+      });
+    }
   }
 
   _applyCtrlLayer() {
@@ -788,7 +865,7 @@ class TheCircleCard extends HTMLElement {
       profile: this._selProfile,
       slot: this._selCtrl,
       type: type,
-      param0: this._editData.p0 ?? 0,
+      param0: this._editData.p0 ?? this._findControl(this._profileCfg, this._selCtrl)?.p?.[0] ?? 0,
       entity_id: entityId,
     });
   }

@@ -32,19 +32,17 @@ Custom Lovelace card for [The Circle](https://github.com/dvbit/the-circle) ESPHo
 ```yaml
 type: custom:the-circle-card
 profiles_entity: sensor.the_circle_profiles_list
-config_entity: sensor.the_circle_profile_config
 device: the_circle
 ```
 
 | Key | Required | Description |
 |-----|----------|-------------|
-| `profiles_entity` | Yes | Entity ID of the profiles list text sensor |
-| `config_entity` | Yes | Entity ID of the profile config text sensor |
+| `profiles_entity` | Yes | Entity ID of the profiles list text sensor (signals changes) |
 | `device` | No | ESPHome device name for service calls (default: `the_circle`) |
 
 ## Prerequisites
 
-Requires [The Circle](https://github.com/dvbit/the-circle) ESPHome component v2.2+ with JSON export sensors configured:
+Requires [The Circle](https://github.com/dvbit/the-circle) ESPHome component **v2.1+** with the `profiles_list` text sensor and the two read actions `get_profiles` and `get_profile` (see its README, "JSON Export"):
 
 ```yaml
 text_sensor:
@@ -52,9 +50,11 @@ text_sensor:
     the_circle_id: circle
     profiles_list:
       name: "Profiles List"
-    profile_config:
-      name: "Profile Config"
 ```
+
+## Versione italiana
+
+La card legge i profili con le azioni `get_profiles` e `get_profile` del componente v2.1+; `profiles_entity` serve solo a segnalare i cambiamenti. `config_entity` non serve più e viene ignorata.
 
 ## Usage
 
