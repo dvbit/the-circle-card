@@ -14,7 +14,7 @@
  *   profiles_entity: sensor.the_circle_profiles_list
  *   device: the_circle   # ESPHome device name for the action prefix
  *
- * Data flow (component v2.1+):
+ * Data flow (component v2.1+; When, Mask, Rotate and Ticks need v3.1):
  *   profiles_entity only signals that something changed ({"active":1,"rev":12}).
  *   The JSON itself comes from the actions <device>_get_profiles and
  *   <device>_get_profile, because HA rejects states over 255 characters.
@@ -23,7 +23,7 @@
  * Ref: docs/SPEC.md in https://github.com/dvbit/the-circle
  */
 
-const CARD_VERSION = '2.0.0';
+const CARD_VERSION = '2.1.0';
 console.info(`[the-circle-card] version ${CARD_VERSION}`);
 
 // Escape text that goes into the HTML templates (names, entity ids).
@@ -35,7 +35,9 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
 // ═══════════════════════════════════════════════════════════════════════════
 
 // Parameters: k = param0..3 of the action configure_layer, n = key of the text,
-// d = value for a new layer, opts = keys of the texts of a fixed choice.
+// d = value for a new layer, opts = keys of the texts of a fixed choice,
+// field = a box for a number of any size instead of a slider,
+// only = shown if this function of the parameters says so.
 const angle = (k, n, d) => ({k, n, min: 0, max: 360, step: 1, d});
 const direction = (k) => ({k, n: 'direction', d: 0, opts: ['clockwise', 'anticlockwise']});
 
@@ -44,7 +46,8 @@ const direction = (k) => ({k, n: 'direction', d: 0, opts: ['clockwise', 'anticlo
  *   key     name in the texts and in the image files
  *   params  see above
  *   colors  how many of the 4 colour slots it uses
- *   entity  the value of an entity can drive it
+ *   entity  the value of an entity can drive it; 'state' if it has no minimum and maximum
+ *   compose it changes other layers and has no brightness of its own
  *   zones   the colour can follow the value (threshold modifier)
  */
 const PRIMITIVES = [
@@ -78,10 +81,27 @@ const PRIMITIVES = [
   {key: 'lux_gate', control: true, params: [{k: 'p0', n: 'max_lux', min: 10, max: 2000, step: 10, d: 500}]},
   {key: 'mmwave_gate', control: true, params: [{k: 'p0', n: 'max_cm', min: 50, max: 800, step: 10, d: 400}]},
   {key: 'ha_presence_gate', control: true, entity: true, params: []},
+  // Composition primitives, since v3.1. Ref: docs/SPEC.md, "Release 3.1"
+  {key: 'when', compose: true, entity: 'state', colors: 0, params: [
+    {k: 'p0', n: 'layers_shown', min: 1, max: 9, step: 1, d: 1},
+    {k: 'p1', n: 'condition', d: 0, opts: ['is_on', 'is_off', 'is_above', 'is_below', 'any_change']},
+    {k: 'p2', n: 'limit', field: true, step: 'any', d: 0, only: (p) => p[1] === 2 || p[1] === 3},
+    {k: 'p3', n: 'seconds', field: true, step: 'any', min: 0, max: 86400, d: 0}]},
+  {key: 'mask', compose: true, entity: true, colors: 0, params: [angle('p0', 'start', 0), angle('p1', 'end', 360),
+    {k: 'p2', n: 'mask_mode', d: 0, opts: ['keep_arc', 'hide_arc']}]},
+  {key: 'rotate', compose: true, entity: true, colors: 0, params: [
+    {k: 'p0', n: 'angle', min: -360, max: 360, step: 1, d: 0},
+    {k: 'p1', n: 'rpm_signed', min: -60, max: 60, step: 1, d: 0}]},
+  {key: 'ticks', colors: 2, params: [{k: 'p0', n: 'marks', min: 1, max: 60, step: 1, d: 12},
+    {k: 'p1', n: 'large_every', min: 0, max: 60, step: 1, d: 3},
+    {k: 'p2', n: 'normal_size', min: 0, max: 10, step: 1, d: 0},
+    {k: 'p3', n: 'large_size', min: 0, max: 10, step: 1, d: 1}]},
 ];
 
 const VISUAL_TYPES = PRIMITIVES.map((p, t) => t).filter((t) => t > 0 && !PRIMITIVES[t].control);
 const CONTROL_TYPES = PRIMITIVES.map((p, t) => t).filter((t) => PRIMITIVES[t].control);
+const LAST_TYPE_BEFORE_3_1 = 17;  // older components do not tell which types they have
+const WHEN = 18;
 const DEFAULT_COLORS = [[255, 255, 255], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
 const DEFAULT_ZONES = {t1: 33, t2: 66, c: [[0, 255, 0], [255, 255, 0], [255, 0, 0]]};
 
@@ -192,6 +212,31 @@ const TEXTS = {
     read_error: "Cannot read the profiles",
     action_error: "The board did not accept the change",
     card_description: "Visual profile editor for The Circle LED rings",
+    when: "When",
+    mask: "Mask",
+    rotate: "Rotate",
+    ticks: "Ticks",
+    when_d: "Shows the next layers only while a condition is true, or for some seconds. Good for a doorbell over the clock.",
+    mask_d: "Keeps an arc of the layers below and turns off the rest. An entity can set its length.",
+    rotate_d: "Turns all the layers below, by a fixed angle or without stopping.",
+    ticks_d: "Evenly spaced marks, like a clock face. If the second colour is black, larger marks use the first.",
+    layers_shown: "Next layers controlled (empty ones count)",
+    condition: "Condition",
+    is_on: "On",
+    is_off: "Off",
+    is_above: "Above",
+    is_below: "Below",
+    any_change: "Any change (doorbell, event)",
+    limit: "Limit",
+    seconds: "Seconds (0 = while true; 10 for any change)",
+    mask_mode: "Arc",
+    keep_arc: "Keep it, turn off the rest",
+    hide_arc: "Turn it off, keep the rest",
+    rpm_signed: "Turns per minute (negative = anticlockwise)",
+    marks: "Marks",
+    large_every: "A larger mark every (0 = none)",
+    normal_size: "Normal marks: extra LEDs on each side",
+    large_size: "Larger marks: extra LEDs on each side",
   },
   it: {
     none: "Vuoto",
@@ -290,6 +335,31 @@ const TEXTS = {
     read_error: "Impossibile leggere i profili",
     action_error: "La scheda non ha accettato la modifica",
     card_description: "Editor visuale dei profili per gli anelli LED The Circle",
+    when: "Quando",
+    mask: "Maschera",
+    rotate: "Ruota",
+    ticks: "Tacche",
+    when_d: "Mostra i livelli successivi solo se una condizione è vera, o per alcuni secondi. Ideale per un campanello sopra l'orologio.",
+    mask_d: "Lascia un arco dei livelli sotto e spegne il resto. Un'entità può dare la lunghezza.",
+    rotate_d: "Ruota tutti i livelli sotto, di un angolo fisso o di continuo.",
+    ticks_d: "Tacche a distanza uguale, come un quadrante. Se il secondo colore è nero, le tacche grandi usano il primo.",
+    layers_shown: "Livelli successivi controllati (contano anche i vuoti)",
+    condition: "Condizione",
+    is_on: "Acceso",
+    is_off: "Spento",
+    is_above: "Sopra",
+    is_below: "Sotto",
+    any_change: "Ogni cambiamento (campanello, evento)",
+    limit: "Limite",
+    seconds: "Secondi (0 = finché è vera; 10 per ogni cambiamento)",
+    mask_mode: "Arco",
+    keep_arc: "Tieni l'arco, spegni il resto",
+    hide_arc: "Spegni l'arco, tieni il resto",
+    rpm_signed: "Giri al minuto (negativo = antiorario)",
+    marks: "Tacche",
+    large_every: "Una tacca grande ogni (0 = nessuna)",
+    normal_size: "Tacche normali: LED in più per lato",
+    large_size: "Tacche grandi: LED in più per lato",
   },
   fr: {
     none: "Vide",
@@ -388,6 +458,31 @@ const TEXTS = {
     read_error: "Impossible de lire les profils",
     action_error: "La carte n'a pas accepté la modification",
     card_description: "Éditeur visuel de profils pour les anneaux LED The Circle",
+    when: "Quand",
+    mask: "Masque",
+    rotate: "Tourner",
+    ticks: "Graduations",
+    when_d: "Affiche les calques suivants seulement si une condition est vraie, ou pendant quelques secondes. Idéal pour une sonnette sur l'horloge.",
+    mask_d: "Garde un arc des calques du dessous et éteint le reste. Une entité peut fixer sa longueur.",
+    rotate_d: "Fait tourner tous les calques du dessous, d'un angle fixe ou sans arrêt.",
+    ticks_d: "Des repères réguliers, comme un cadran. Si la deuxième couleur est noire, les grands repères prennent la première.",
+    layers_shown: "Calques suivants contrôlés (vides compris)",
+    condition: "Condition",
+    is_on: "Activé",
+    is_off: "Désactivé",
+    is_above: "Au-dessus de",
+    is_below: "En dessous de",
+    any_change: "Tout changement (sonnette, événement)",
+    limit: "Limite",
+    seconds: "Secondes (0 = tant que c'est vrai ; 10 pour tout changement)",
+    mask_mode: "Arc",
+    keep_arc: "Garder l'arc, éteindre le reste",
+    hide_arc: "Éteindre l'arc, garder le reste",
+    rpm_signed: "Tours par minute (négatif = antihoraire)",
+    marks: "Repères",
+    large_every: "Un grand repère tous les (0 = aucun)",
+    normal_size: "Repères normaux : LED en plus de chaque côté",
+    large_size: "Grands repères : LED en plus de chaque côté",
   },
   es: {
     none: "Vacía",
@@ -486,6 +581,31 @@ const TEXTS = {
     read_error: "No se pueden leer los perfiles",
     action_error: "La placa no aceptó el cambio",
     card_description: "Editor visual de perfiles para los anillos LED The Circle",
+    when: "Cuando",
+    mask: "Máscara",
+    rotate: "Girar",
+    ticks: "Marcas",
+    when_d: "Muestra las capas siguientes solo si se cumple una condición, o durante unos segundos. Ideal para un timbre sobre el reloj.",
+    mask_d: "Deja un arco de las capas de abajo y apaga el resto. Una entidad puede fijar su longitud.",
+    rotate_d: "Gira todas las capas de abajo, un ángulo fijo o sin parar.",
+    ticks_d: "Marcas a la misma distancia, como una esfera. Si el segundo color es negro, las marcas grandes usan el primero.",
+    layers_shown: "Capas siguientes controladas (cuentan las vacías)",
+    condition: "Condición",
+    is_on: "Encendido",
+    is_off: "Apagado",
+    is_above: "Por encima de",
+    is_below: "Por debajo de",
+    any_change: "Cualquier cambio (timbre, evento)",
+    limit: "Límite",
+    seconds: "Segundos (0 = mientras se cumpla; 10 para cualquier cambio)",
+    mask_mode: "Arco",
+    keep_arc: "Dejar el arco, apagar el resto",
+    hide_arc: "Apagar el arco, dejar el resto",
+    rpm_signed: "Vueltas por minuto (negativo = antihorario)",
+    marks: "Marcas",
+    large_every: "Una marca grande cada (0 = ninguna)",
+    normal_size: "Marcas normales: LED extra por lado",
+    large_size: "Marcas grandes: LED extra por lado",
   },
   de: {
     none: "Leer",
@@ -584,6 +704,31 @@ const TEXTS = {
     read_error: "Profile können nicht gelesen werden",
     action_error: "Das Board hat die Änderung nicht angenommen",
     card_description: "Visueller Profil-Editor für die LED-Ringe The Circle",
+    when: "Wenn",
+    mask: "Maske",
+    rotate: "Drehen",
+    ticks: "Striche",
+    when_d: "Zeigt die nächsten Ebenen nur, solange eine Bedingung gilt, oder für einige Sekunden. Ideal für eine Türklingel über der Uhr.",
+    mask_d: "Behält einen Bogen der unteren Ebenen und schaltet den Rest aus. Eine Entität kann die Länge bestimmen.",
+    rotate_d: "Dreht alle unteren Ebenen, um einen festen Winkel oder ständig.",
+    ticks_d: "Striche in gleichem Abstand, wie ein Zifferblatt. Ist die zweite Farbe schwarz, nehmen große Striche die erste.",
+    layers_shown: "Gesteuerte nächste Ebenen (leere zählen mit)",
+    condition: "Bedingung",
+    is_on: "An",
+    is_off: "Aus",
+    is_above: "Über",
+    is_below: "Unter",
+    any_change: "Jede Änderung (Klingel, Ereignis)",
+    limit: "Grenzwert",
+    seconds: "Sekunden (0 = solange wahr; 10 bei jeder Änderung)",
+    mask_mode: "Bogen",
+    keep_arc: "Behalten, Rest ausschalten",
+    hide_arc: "Ausschalten, Rest behalten",
+    rpm_signed: "Umdrehungen pro Minute (negativ = gegen den Uhrzeigersinn)",
+    marks: "Striche",
+    large_every: "Großer Strich alle (0 = keiner)",
+    normal_size: "Normale Striche: zusätzliche LEDs je Seite",
+    large_size: "Große Striche: zusätzliche LEDs je Seite",
   },
 };
 
@@ -598,7 +743,9 @@ const text = (lang, key) =>
 const LedEngine = {
   /**
    * Colours of one ring.
-   * @param {Object[]} layers  Layers as in the profile JSON (t, c, p, int, eid, hv, vn, vx, th)
+   * @param {Object[]} layers  Layers as in the profile JSON (t, c, p, int, eid, hv, vn, vx, th),
+   *                           with valid = false if the entity has no valid value and,
+   *                           for a When, on = true while it shows its layers
    * @param {number} n         Number of LEDs
    * @param {number} now       Time in ms, for the animated primitives
    * @returns {number[][]}     One [r,g,b] per LED
@@ -606,7 +753,10 @@ const LedEngine = {
   render(layers, n, now) {
     const leds = Array.from({length: n}, () => [0, 0, 0]);
     // Painter's algorithm: the last layer wins, whatever order the JSON has
+    let skipTo = -1;
     for (const layer of [...(layers || [])].sort((a, b) => a.i - b.i)) {
+      if (layer.i <= skipTo) continue;  // hidden by a When
+      if (layer.t === WHEN && !layer.on) skipTo = layer.i + (layer.p?.[0] ?? 1);
       this.draw[PRIMITIVES[layer.t]?.key]?.(leds, this.view(layer, n), n, now);
     }
     return leds;
@@ -636,7 +786,9 @@ const LedEngine = {
       raw: value,
       bound: !!layer.eid,
       angle: mapped * 360,
+      fraction: layer.valid === false ? 0 : mapped,  // types 18+: nothing without a valid value
       zoneColor,
+      hasColor: (i) => !!layer.c?.[i]?.some((x) => x > 0),
       plain: (i) => dim((layer.c || DEFAULT_COLORS)[i]),
       color: (i = 0) => (th.on && layer.eid ? zoneColor : dim((layer.c || DEFAULT_COLORS)[i])),
       int: (layer.int ?? 255) / 255,
@@ -732,6 +884,32 @@ const LedEngine = {
       else if (mode === 2) LedEngine.point(leds, v.led(v.angle), Math.trunc(v.p(1)), v.zoneColor, n);
       else leds.fill(v.zoneColor);
     },
+    mask(leds, v, n) {
+      let length = v.bound ? v.fraction * 360 : v.p(1, 360) - v.p(0);
+      if (length < 0) length += 360;
+      const count = Math.min(n, Math.floor(length * n / 360 + 0.5)), first = v.led(v.p(0));
+      for (let i = 0; i < n; i++) {
+        if ((i < count) === (v.p(2) === 1)) leds[(first + i) % n] = [0, 0, 0];
+      }
+    },
+    rotate(leds, v, n, now) {
+      let turns = v.p(0) / 360 + (v.bound ? v.fraction : 0);
+      if (v.p(1)) turns += (now % (60000 / Math.abs(v.p(1)))) / (60000 / v.p(1));
+      const shift = ((Math.floor(turns * n + 0.5) % n) + n) % n;
+      leds.unshift(...leds.splice(n - shift, shift));
+    },
+    ticks(leds, v, n) {
+      const marks = Math.max(1, Math.trunc(v.p(0, 12))), every = Math.trunc(v.p(1));
+      const second = v.plain(1), large = v.hasColor(1) ? second : v.plain(0);
+      // Larger marks last, so that a normal one never covers them
+      for (const isLarge of [false, true]) {
+        for (let m = 0; m < marks; m++) {
+          if ((every > 0 && m % every === 0) !== isLarge) continue;
+          LedEngine.point(leds, Math.floor(m * n / marks), Math.trunc(v.p(isLarge ? 3 : 2)),
+            isLarge ? large : v.plain(0), n);
+        }
+      }
+    },
   },
 
   hue(h, value) {
@@ -740,6 +918,44 @@ const LedEngine = {
     return rgb.map((c) => Math.trunc(c * value * 255));
   },
 };
+
+// States of Home Assistant as numbers: the same table as map_string_state() of the component
+const STATE_VALUES = {
+  home: 1, on: 1, true: 1, locked: 1, open: 1, armed_away: 1, heat: 1,
+  opening: 0.5, closing: 0.5, armed_home: 0.5, triggered: 2, cool: 2, auto: 3,
+};
+
+/// {value, valid} of a state, as parse_state_() of the component
+function stateValue(state) {
+  if (state === undefined || state === 'unavailable' || state === 'unknown') return {value: -1, valid: false};
+  const number = state.trim() === '' ? NaN : Number(state);
+  return {value: Number.isFinite(number) ? number : STATE_VALUES[state] ?? 0, valid: true};
+}
+
+/**
+ * Follows the entity of one When layer: the same rules as WhenPrimitive of the
+ * component. The card sees the states only while it is open, so a time that
+ * started earlier is not shown.
+ */
+class WhenWatch {
+  update(layer, state, now) {
+    const {value, valid} = stateValue(state);
+    const [, condition = 0, limit = 0, given = 0] = layer.p || [];
+    this.seconds = given > 0 ? given : condition === 4 ? 10 : 0;
+    this.valid = valid;
+    if (!valid) return;
+    const met = [value >= 0.5, value < 0.5, value > limit, value < limit, false][condition];
+    const triggered = condition === 4 ? state !== this.state : met && !this.met;
+    // The first value never starts a timed alert
+    if (this.state !== undefined && triggered) this.started = now;
+    this.state = state;
+    this.met = met;
+  }
+
+  isOn(now) {
+    return this.seconds > 0 ? now - (this.started ?? -Infinity) < this.seconds * 1000 : !!(this.valid && this.met);
+  }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Demonstrations: a looping SVG for each primitive
@@ -778,6 +994,12 @@ const DEMOS = {
   lux_gate: (t) => (t >= 0.5 ? CLOCK : []),
   mmwave_gate: (t) => (t >= 0.3 && t < 0.8 ? CLOCK : []),
   ha_presence_gate: (t) => (t >= 0.5 ? CLOCK : []),
+  // Composition: the lower layers and what the primitive makes of them
+  when: (t) => [...CLOCK, {t: 18, p: [1, 4], on: t >= 0.4 && t < 0.8}, {t: 10, c: [[255, 40, 40]], p: [2.5, 0.5]}],
+  mask: (t) => [{t: 9, p: [15]}, {t: 19, p: [], ...bound, hv: 100 * swell(t)}],
+  rotate: () => [{t: 5, c: [[0, 60, 160], [0, 220, 255]], p: [300, 0]}, {t: 1, c: [[255, 200, 0]], p: [180, 1]},
+    {t: 20, p: [0, 15]}],
+  ticks: (t) => [{t: 21, c: [[150, 160, 220], [255, 200, 0]], p: [[4, 0, 0, 0], [8, 2, 0, 1], [12, 3, 0, 1]][Math.floor(t * 3)]}],
 };
 
 // A part of the drawing shown only from a to b of the loop. Without movement
@@ -797,12 +1019,16 @@ const animate = (attribute, times, values, transform) =>
   `<animate${transform ? 'Transform' : ''} attributeName="${attribute}"${transform ? ` type="${transform}"` : ''} ` +
   `dur="${DEMO_MS}ms" repeatCount="indefinite" keyTimes="${times.join(';')}" values="${values.join(';')}"/>`;
 
+// A bell that starts to swing at time `from` of the loop
+const DEMO_BELL = (live, from) =>
+  `<g fill="#ffb020"><path d="M100 78c-11 0-17 8-17 19v10l-6 8h46l-6-8V97c0-11-6-19-17-19z"/><circle cx="100" cy="120" r="5"/>${
+    live ? animate('transform', [0, ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => +(from + i * 0.04).toFixed(2)), 1],
+      [0, 0, 14, -14, 14, -14, 14, -14, 0, 0].map((a) => `${a} 100 80`), 'rotate') : ''}</g>`;
+
 // Symbols in the middle of the rules
 const DEMO_SYMBOLS = {
   buzzer: (live) =>
-    `<g fill="#ffb020"><path d="M100 78c-11 0-17 8-17 19v10l-6 8h46l-6-8V97c0-11-6-19-17-19z"/><circle cx="100" cy="120" r="5"/>${
-      live ? animate('transform', [0, 0.5, 0.54, 0.58, 0.62, 0.66, 0.7, 0.74, 0.78, 1],
-        [0, 0, 14, -14, 14, -14, 14, -14, 0, 0].map((a) => `${a} 100 80`), 'rotate') : ''}</g>` +
+    DEMO_BELL(live, 0.5) +
     during(0.5, 0.8, live, 'fill="none" stroke="#ffb020" stroke-width="4" stroke-linecap="round"',
       '<path d="M70 84a22 22 0 0 0 0 26M130 84a22 22 0 0 1 0 26"/>'),
   lux_gate: (live) =>
@@ -818,6 +1044,10 @@ const DEMO_SYMBOLS = {
     '<path d="M100 62l38 32h-8v36H70V94h-8z" fill="none" stroke="#8f95d9" stroke-width="5" stroke-linejoin="round"/>' +
     during(0.5, 1, live, '', person(100, 110)),
 };
+
+DEMO_SYMBOLS.when = (live) => DEMO_BELL(live, 0.4) +
+  during(0.4, 0.6, live, 'fill="none" stroke="#ffb020" stroke-width="4" stroke-linecap="round"',
+    '<path d="M70 84a22 22 0 0 0 0 26M130 84a22 22 0 0 1 0 26"/>');
 
 const hex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
 
@@ -887,6 +1117,8 @@ class TheCircleCard extends HTMLElement {
     this._selCtrl = -1;
     this._draft = null;       // what the open editor holds, see _openDraft()
     this._choosing = false;   // the gallery of primitives is open
+    this._whens = {};         // a WhenWatch for each When layer shown, by "strip/layer"
+    this._raw = null;         // text of the last data read, to notice changes
     this._images = {};        // demonstrations already drawn
     this._animFrame = null;
     this._lastRender = 0;
@@ -943,9 +1175,10 @@ class TheCircleCard extends HTMLElement {
       const profiles = await this._read('get_profiles', {});
       const cfg = await this._read('get_profile', {profile: wanted});
       if (wanted !== this._selProfile) return;  // another profile was selected meanwhile
-      const same = !this._error &&
-        JSON.stringify([profiles, cfg]) === JSON.stringify([this._profiles, this._profileCfg]);
+      const raw = JSON.stringify([profiles, cfg]);
+      const same = !this._error && raw === this._raw;
       this._error = null;
+      this._raw = raw;
       this._profiles = profiles;
       this._profileCfg = cfg;
       if (!same) this._render();
@@ -959,12 +1192,32 @@ class TheCircleCard extends HTMLElement {
 
   // Keep the preview moving: use the current HA states of the bound entities.
   _updateLiveValues() {
-    for (const strip of this._profileCfg?.s || []) {
+    if (!this._profileCfg) return;
+    const whens = {};
+    for (const strip of this._profileCfg.s || []) {
       for (const layer of strip.l || []) {
-        const v = layer.eid ? parseFloat(this._hass.states[layer.eid]?.state) : NaN;
-        if (!Number.isNaN(v)) layer.hv = v;
+        const state = layer.eid ? this._hass.states[layer.eid]?.state : undefined;
+        if (layer.t === WHEN) {
+          // A When that was changed starts from scratch, as on the board
+          const at = `${this._profileCfg.p}/${strip.i}/${layer.i}/${layer.eid}/${layer.p}`;
+          whens[`${strip.i}/${layer.i}`] = this._whens[`${strip.i}/${layer.i}`]?.at === at
+            ? this._whens[`${strip.i}/${layer.i}`] : Object.assign(new WhenWatch(), {at});
+          if (layer.eid) whens[`${strip.i}/${layer.i}`].update(layer, state, Date.now());
+        } else if (state !== undefined) {
+          const {value, valid} = stateValue(state);
+          layer.hv = value;
+          layer.valid = valid;
+        }
       }
     }
+    this._whens = whens;
+  }
+
+  /// A When shows its layers in the preview also while it, or one of them, is being edited.
+  _isWhenOn(strip, layer, now) {
+    const edited = strip === this._selStrip && this._selLayer >= layer.i &&
+      this._selLayer <= layer.i + (layer.p?.[0] ?? 1);
+    return edited || !!this._whens[`${strip}/${layer.i}`]?.isOn(now);
   }
 
   getCardSize() { return 8; }
@@ -1051,6 +1304,7 @@ class TheCircleCard extends HTMLElement {
       ctx.stroke();
       const layers = this._profileCfg?.s?.find((x) => x.i === s)?.l;
       if (!layers?.length) return;
+      for (const layer of layers) if (layer.t === WHEN) layer.on = this._isWhenOn(s, layer, now);
       LedEngine.render(layers, n, now).forEach((c, i) => {
         if (!c[0] && !c[1] && !c[2]) return;
         const a = (i / n) * 2 * Math.PI - Math.PI / 2;
@@ -1131,7 +1385,7 @@ class TheCircleCard extends HTMLElement {
 
   _row(attribute, index, label, type, layer, selected) {
     const {key, colors, zones} = PRIMITIVES[type] || PRIMITIVES[0];
-    const c = colors && layer ? `rgb(${layer.c[0].join(',')})`
+    const c = colors && layer ? `rgb(${(layer.c?.[0] || DEFAULT_COLORS[1]).join(',')})`
       : layer && zones === 'always' ? 'linear-gradient(90deg,#0c0,#fc0,#f33)'
       : layer && key === 'rainbow' ? 'linear-gradient(90deg,#f33,#fc0,#0c0,#39f)' : '#444';
     return `<button class="layer-row ${selected ? 'selected' : ''}" ${attribute}="${index}">
@@ -1179,8 +1433,9 @@ class TheCircleCard extends HTMLElement {
     for (const param of PRIMITIVES[type]?.params || []) defaults[Number(param.k[1])] = param.d;
     this._draft = {
       t: type,
-      p: keep ? keep.p.slice(0, 4) : defaults,
-      c: DEFAULT_COLORS.map((c, i) => [...(keep?.c?.[i] || saved?.c?.[i] || c)]),
+      p: keep ? [0, 1, 2, 3].map((i) => keep.p?.[i] ?? 0) : defaults,
+      // Another type keeps the colours chosen, if the old one had any
+      c: DEFAULT_COLORS.map((c, i) => [...((keep || PRIMITIVES[saved?.t]?.colors ? saved.c?.[i] : null) || c)]),
       int: saved?.int ?? 255,
       eid: saved?.eid || '',
       vn: saved?.vn ?? 0,
@@ -1198,7 +1453,7 @@ class TheCircleCard extends HTMLElement {
   }
 
   _renderParams(type) {
-    return PRIMITIVES[type].params.map((param) => {
+    return PRIMITIVES[type].params.filter((param) => param.only?.(this._draft.p) ?? true).map((param) => {
       const value = this._draft.p[Number(param.k[1])];
       const name = this._t(param.n);
       if (param.opts) {
@@ -1206,6 +1461,7 @@ class TheCircleCard extends HTMLElement {
           param.opts.map((o, i) => `<option value="${i}" ${i === Math.trunc(value) ? 'selected' : ''}>${this._t(o)}</option>`).join('')
         }</select></div>`;
       }
+      if (param.field) return `<div class="editor-row"><label>${name}</label>${this._number(param.k, value, name)}</div>`;
       return this._slider(name, param.k, value, param);
     }).join('');
   }
@@ -1237,7 +1493,7 @@ class TheCircleCard extends HTMLElement {
 
   _renderLayerEditor() {
     const {t: type, th} = this._draft;
-    const {colors, entity, zones} = PRIMITIVES[type];
+    const {colors, entity, zones, compose} = PRIMITIVES[type];
     if (this._choosing || !type) return this._renderGallery();
 
     let html = `<div class="editor">${this._renderHead(type, true)}${this._renderParams(type)}`;
@@ -1247,9 +1503,10 @@ class TheCircleCard extends HTMLElement {
       html += `<div class="editor-row"><label>${this._t('color')}</label>${
         this._draft.c.slice(0, used).map((c, i) => this._colorInput(`c${i}`, c, `${this._t('color')} ${i + 1}`)).join('')}</div>`;
     }
-    html += this._slider(this._t('brightness'), 'int', this._draft.int, {min: 0, max: 255, step: 1});
-    if (entity) {
-      html += this._entityField() + `<div class="editor-row"><label>${this._t('from')}</label>
+    if (!compose) html += this._slider(this._t('brightness'), 'int', this._draft.int, {min: 0, max: 255, step: 1});
+    if (entity) html += this._entityField();
+    if (entity && entity !== 'state') {
+      html += `<div class="editor-row"><label>${this._t('from')}</label>
         ${this._number('vn', this._draft.vn, this._t('from'))}<span class="hint">${this._t('to')}</span>
         ${this._number('vx', this._draft.vx, this._t('to'))}</div>`;
     }
@@ -1273,10 +1530,10 @@ class TheCircleCard extends HTMLElement {
       </div></div>`;
   }
 
-  /// All the visual primitives, each with its animation.
+  /// All the visual primitives that the component on the board knows, each with its animation.
   _renderGallery() {
     return `<div class="editor"><div class="editor-title">${this._t('choose')}</div><div class="gallery">${
-      VISUAL_TYPES.map((t) => `<button class="tile ${t === this._draft.t ? 'selected' : ''}" data-type="${t}"
+      VISUAL_TYPES.filter((t) => t <= (this._profiles?.types ?? LAST_TYPE_BEFORE_3_1)).map((t) => `<button class="tile ${t === this._draft.t ? 'selected' : ''}" data-type="${t}"
         title="${esc(this._t(`${PRIMITIVES[t].key}_d`))}">${this._demo(t)}<span>${this._t(PRIMITIVES[t].key)}</span></button>`).join('')
     }</div><div class="editor-actions"><button class="btn-sm" data-act="cancel">${this._t('cancel')}</button></div></div>`;
   }
@@ -1360,8 +1617,8 @@ class TheCircleCard extends HTMLElement {
     else if (set === 'eid') d.eid = el.value.trim();
     else d[set] = number;  // int, vn, vx
     if (el.type === 'range') el.nextElementSibling.textContent = el.value;
-    // These two show or hide other fields
-    if (set === 'zones' || (d.t === 3 && set === 'p2')) this._render();
+    // These show or hide other fields
+    if (set === 'zones' || (d.t === 3 && set === 'p2') || (d.t === WHEN && set === 'p1')) this._render();
   }
 
   async _act(action) {
@@ -1393,7 +1650,11 @@ class TheCircleCard extends HTMLElement {
 
   async _applyLayer(at) {
     const d = structuredClone(this._draft);
-    const {colors, entity} = PRIMITIVES[d.t];
+    const {colors, entity, params} = PRIMITIVES[d.t];
+    // A box accepts any number: keep it in the range
+    for (const {k, field, min = -Infinity, max = Infinity} of params) {
+      if (field) d.p[Number(k[1])] = Math.min(max, Math.max(min, d.p[Number(k[1])]));
+    }
     const done = await this._callService('configure_layer', {
       ...at, type: d.t,
       color_r: d.c[0][0], color_g: d.c[0][1], color_b: d.c[0][2],
@@ -1510,7 +1771,7 @@ class TheCircleCard extends HTMLElement {
 // ═══════════════════════════════════════════════════════════════════════════
 
 // For tools/make-animations.mjs and the tests
-TheCircleCard.drawing = {PRIMITIVES, TEXTS, DEMOS, LedEngine, demoSvg, heroSvg};
+TheCircleCard.drawing = {PRIMITIVES, TEXTS, DEMOS, LedEngine, WhenWatch, demoSvg, heroSvg};
 
 customElements.define('the-circle-card', TheCircleCard);
 
