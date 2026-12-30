@@ -65,7 +65,7 @@ device: the_circle
 
 | Key | Required | Description |
 |-----|----------|-------------|
-| `profiles_entity` | Yes | The `profiles_list` text sensor. The card reads the profiles again when it changes |
+| `profiles_entity` | Yes | The `profiles_list` text sensor. The card reads the profiles again when it changes. Its ID can include the area, such as `sensor.kitchen_the_circle_profiles_list` |
 | `device` | No | Name of the ESPHome device, used to call its actions (default `the_circle`) |
 
 ## Examples

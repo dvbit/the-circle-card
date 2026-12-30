@@ -23,7 +23,7 @@
  * Ref: docs/SPEC.md in https://github.com/dvbit/the-circle
  */
 
-const CARD_VERSION = '2.2.0';
+const CARD_VERSION = '2.2.1';
 console.info(`[the-circle-card] version ${CARD_VERSION}`);
 
 // Escape text that goes into the HTML templates (names, entity ids).
@@ -227,6 +227,7 @@ const TEXTS = {
     active: "Active",
     profile_name: "Profile name",
     loading: "Loading profiles…",
+    no_entity: "This entity does not exist. Set profiles_entity to the Profiles List sensor of your board",
     read_error: "Cannot read the profiles",
     action_error: "The board did not accept the change",
     card_description: "Visual profile editor for The Circle LED rings",
@@ -370,6 +371,7 @@ const TEXTS = {
     active: "Attivo",
     profile_name: "Nome del profilo",
     loading: "Carico i profili…",
+    no_entity: "Questa entità non esiste. Imposta profiles_entity sul sensore Profiles List della tua scheda",
     read_error: "Impossibile leggere i profili",
     action_error: "La scheda non ha accettato la modifica",
     card_description: "Editor visuale dei profili per gli anelli LED The Circle",
@@ -513,6 +515,7 @@ const TEXTS = {
     active: "Actif",
     profile_name: "Nom du profil",
     loading: "Chargement des profils…",
+    no_entity: "Cette entité n'existe pas. Indiquez dans profiles_entity le capteur Profiles List de votre carte",
     read_error: "Impossible de lire les profils",
     action_error: "La carte n'a pas accepté la modification",
     card_description: "Éditeur visuel de profils pour les anneaux LED The Circle",
@@ -656,6 +659,7 @@ const TEXTS = {
     active: "Activo",
     profile_name: "Nombre del perfil",
     loading: "Cargando perfiles…",
+    no_entity: "Esta entidad no existe. Indica en profiles_entity el sensor Profiles List de tu placa",
     read_error: "No se pueden leer los perfiles",
     action_error: "La placa no aceptó el cambio",
     card_description: "Editor visual de perfiles para los anillos LED The Circle",
@@ -799,6 +803,7 @@ const TEXTS = {
     active: "Aktiv",
     profile_name: "Profilname",
     loading: "Profile werden geladen…",
+    no_entity: "Diese Entität gibt es nicht. Trage bei profiles_entity den Sensor Profiles List deines Boards ein",
     read_error: "Profile können nicht gelesen werden",
     action_error: "Das Board hat die Änderung nicht angenommen",
     card_description: "Visueller Profil-Editor für die LED-Ringe The Circle",
@@ -1346,6 +1351,12 @@ class TheCircleCard extends HTMLElement {
     if (signal !== this._signal) {
       this._signal = signal;
       if (signal && signal !== 'unavailable') this._scheduleFetch();
+      // Without its entity the card would wait forever: say what is wrong.
+      if (signal === undefined) {
+        this._error = `${this._config.profiles_entity}. ${this._t('no_entity')}`;
+        console.error(`[the-circle-card] ${this._error}`);
+        this._render();
+      }
     }
     this._updateLiveValues();
   }
@@ -1420,9 +1431,12 @@ class TheCircleCard extends HTMLElement {
 
   getCardSize() { return 8; }
 
-  static getStubConfig() {
+  /// First configuration of a new card. Home Assistant puts the area in front of
+  /// some entity IDs, so look for the sensor instead of assuming its name.
+  static getStubConfig(hass) {
+    const found = Object.keys(hass?.states || {}).find((id) => /^sensor\..*circle.*_profiles_list$/.test(id));
     return {
-      profiles_entity: 'sensor.the_circle_profiles_list',
+      profiles_entity: found || 'sensor.the_circle_profiles_list',
       device: 'the_circle',
     };
   }
@@ -1457,11 +1471,9 @@ class TheCircleCard extends HTMLElement {
           <div class="preview"><canvas id="rings" width="${SVG_SIZE * 2}" height="${SVG_SIZE * 2}"></canvas></div>
           ${this._renderProfileBar()}
           ${error}
-          ${this._renderStripTabs()}
-          ${this._renderLayers()}
-          ${this._renderControlLayers()}
+          ${this._profiles ? this._renderStripTabs() + this._renderLayers() + this._renderControlLayers() : ''}
           <div class="actions">
-            <button class="btn-accent" data-act="save">💾 ${this._t('save')}</button>
+            ${this._profiles ? `<button class="btn-accent" data-act="save">💾 ${this._t('save')}</button>` : ''}
             <button class="btn-sm" data-act="reload">↻ ${this._t('reload')}</button>
           </div>
         </div>

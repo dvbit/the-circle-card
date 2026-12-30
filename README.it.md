@@ -65,7 +65,7 @@ device: the_circle
 
 | Chiave | Obbligatoria | Descrizione |
 |--------|--------------|-------------|
-| `profiles_entity` | Sì | Il sensore testuale `profiles_list`. La card rilegge i profili quando cambia |
+| `profiles_entity` | Sì | Il sensore testuale `profiles_list`. La card rilegge i profili quando cambia. Il suo ID può contenere l'area, per esempio `sensor.cucina_the_circle_profiles_list` |
 | `device` | No | Nome del dispositivo ESPHome, usato per chiamare le sue azioni (predefinito `the_circle`) |
 
 ## Esempi
