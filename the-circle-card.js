@@ -2,17 +2,17 @@
  * The Circle Card – Custom Lovelace card for The Circle ESPHome component.
  *
  * Features:
- *   - Live SVG preview of 3 concentric LED rings
+ *   - Live preview of the LED rings, drawn with the same rules as the board
  *   - Profile selector with rename
- *   - Visual layer editor (13 primitive types)
- *   - Control layer editor (buzzer, lux_gate, mmwave_gate, ha_presence_gate)
- *   - Direct ESPHome service calls (no intermediate entities)
- *   - Reads the configuration through ESPHome action responses
+ *   - Visual layer editor, up to 10 layers per ring
+ *   - An animation and a short description for every primitive
+ *   - Control layer editor (buzzer, lux, mmWave and HA presence gates)
+ *   - Texts in English, French, Italian, Spanish and German
  *
  * Config:
  *   type: custom:the-circle-card
  *   profiles_entity: sensor.the_circle_profiles_list
- *   device: the_circle   # ESPHome device name for service prefix
+ *   device: the_circle   # ESPHome device name for the action prefix
  *
  * Data flow (component v2.1+):
  *   profiles_entity only signals that something changed ({"active":1,"rev":12}).
@@ -20,10 +20,10 @@
  *   <device>_get_profile, because HA rejects states over 255 characters.
  *
  * Ref: HA custom card docs – https://developers.home-assistant.io/docs/frontend/custom-ui/custom-card
- * Ref: The Circle spec – composable LED ring primitives
+ * Ref: docs/SPEC.md in https://github.com/dvbit/the-circle
  */
 
-const CARD_VERSION = '1.2.0';
+const CARD_VERSION = '2.0.0';
 console.info(`[the-circle-card] version ${CARD_VERSION}`);
 
 // Escape text that goes into the HTML templates (names, entity ids).
@@ -31,252 +31,842 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
   ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Constants
+// Primitives
 // ═══════════════════════════════════════════════════════════════════════════
 
-const PRIM_TYPES = [
-  'None','Dot','Arc','Trail','Solid','Gradient','Segment','Pulse',
-  'Spin','Rainbow','Strobe','Sparkle','Comet','Threshold',
-  'Buzzer','Lux Gate','mmWave Gate','HA Presence Gate'
+// Parameters: k = param0..3 of the action configure_layer, n = key of the text,
+// d = value for a new layer, opts = keys of the texts of a fixed choice.
+const angle = (k, n, d) => ({k, n, min: 0, max: 360, step: 1, d});
+const direction = (k) => ({k, n: 'direction', d: 0, opts: ['clockwise', 'anticlockwise']});
+
+/**
+ * One entry per primitive type; the index is the type number of the component.
+ *   key     name in the texts and in the image files
+ *   params  see above
+ *   colors  how many of the 4 colour slots it uses
+ *   entity  the value of an entity can drive it
+ *   zones   the colour can follow the value (threshold modifier)
+ */
+const PRIMITIVES = [
+  {key: 'none', params: [], colors: 0},
+  {key: 'dot', params: [angle('p0', 'angle', 0), {k: 'p1', n: 'spread', min: 0, max: 20, step: 1, d: 2}],
+   colors: 1, entity: true, zones: true},
+  {key: 'arc', params: [angle('p0', 'start', 0), angle('p1', 'end', 90)], colors: 1, entity: true, zones: true},
+  {key: 'trail', params: [angle('p0', 'start', 0), angle('p1', 'end', 180),
+    {k: 'p2', n: 'fill', d: 0, opts: ['one_color', 'gradient_fill']}], colors: 2, entity: true, zones: true},
+  {key: 'solid', params: [], colors: 1, entity: true, zones: true},
+  {key: 'gradient', params: [angle('p0', 'start', 0), angle('p1', 'end', 360)], colors: 2, entity: true, zones: true},
+  {key: 'segment', params: [1, 2, 3, 4].map((i) => ({k: `p${i - 1}`, n: `value${i}`, min: 0, max: 1000, step: 1, d: 25})),
+   colors: 4, entity: true, zones: true},
+  {key: 'pulse', params: [{k: 'p0', n: 'cpm', min: 1, max: 120, step: 1, d: 30},
+    {k: 'p1', n: 'min_bright', min: 0, max: 1, step: 0.05, d: 0.1},
+    {k: 'p2', n: 'max_bright', min: 0, max: 1, step: 0.05, d: 1}], colors: 1, entity: true, zones: true},
+  {key: 'spin', params: [{k: 'p0', n: 'spread', min: 0, max: 20, step: 1, d: 2},
+    {k: 'p1', n: 'rpm', min: 1, max: 60, step: 1, d: 10}, direction('p2')], colors: 1, entity: true, zones: true},
+  {key: 'rainbow', params: [{k: 'p0', n: 'rpm', min: 1, max: 30, step: 1, d: 5}], colors: 0},
+  {key: 'strobe', params: [{k: 'p0', n: 'hz', min: 0.5, max: 20, step: 0.5, d: 2},
+    {k: 'p1', n: 'duty', min: 0.1, max: 0.9, step: 0.1, d: 0.5}], colors: 1, entity: true, zones: true},
+  {key: 'sparkle', params: [{k: 'p0', n: 'density', min: 0.01, max: 0.5, step: 0.01, d: 0.1},
+    {k: 'p1', n: 'changes', min: 1, max: 30, step: 1, d: 10}], colors: 1, entity: true, zones: true},
+  {key: 'comet', params: [{k: 'p0', n: 'rpm', min: 1, max: 30, step: 1, d: 10},
+    {k: 'p1', n: 'tail', min: 5, max: 60, step: 1, d: 20}, direction('p2')], colors: 1, entity: true, zones: true},
+  {key: 'threshold', params: [{k: 'p0', n: 'show_as', d: 0, opts: ['whole_ring', 'trail', 'dot']},
+    {k: 'p1', n: 'spread', min: 0, max: 10, step: 1, d: 0}], colors: 0, entity: true, zones: 'always'},
+  // Control primitives: rules for the whole profile, one fixed slot each
+  {key: 'buzzer', control: true, entity: true,
+   params: [{k: 'p0', n: 'sound', d: 0, opts: ['notify', 'alert', 'alarm', 'chime', 'success', 'error']}]},
+  {key: 'lux_gate', control: true, params: [{k: 'p0', n: 'max_lux', min: 10, max: 2000, step: 10, d: 500}]},
+  {key: 'mmwave_gate', control: true, params: [{k: 'p0', n: 'max_cm', min: 50, max: 800, step: 10, d: 400}]},
+  {key: 'ha_presence_gate', control: true, entity: true, params: []},
 ];
 
-const PRIM_PARAMS = {
-  1:  [{n:'Angle',k:'p0',min:0,max:360,step:1},{n:'Spread',k:'p1',min:0,max:20,step:1}],
-  2:  [{n:'Start°',k:'p0',min:0,max:360,step:1},{n:'End°',k:'p1',min:0,max:360,step:1}],
-  3:  [{n:'Start°',k:'p0',min:0,max:360,step:1},{n:'End°',k:'p1',min:0,max:360,step:1},
-       {n:'Mode (0=solid,1=grad)',k:'p2',min:0,max:1,step:1}],
-  4:  [],
-  5:  [{n:'Start°',k:'p0',min:0,max:360,step:1},{n:'End°',k:'p1',min:0,max:360,step:1}],
-  6:  [{n:'Val 1',k:'p0',min:0,max:1000,step:1},{n:'Val 2',k:'p1',min:0,max:1000,step:1},
-       {n:'Val 3',k:'p2',min:0,max:1000,step:1},{n:'Val 4',k:'p3',min:0,max:1000,step:1}],
-  7:  [{n:'Speed (cpm)',k:'p0',min:1,max:120,step:1},{n:'Min bright',k:'p1',min:0,max:1,step:0.05},
-       {n:'Max bright',k:'p2',min:0,max:1,step:0.05}],
-  8:  [{n:'Spread',k:'p0',min:0,max:20,step:1},{n:'RPM',k:'p1',min:1,max:60,step:1},
-       {n:'Dir (0=CW)',k:'p2',min:0,max:1,step:1}],
-  9:  [{n:'RPM',k:'p0',min:1,max:30,step:1}],
-  10: [{n:'Freq (Hz)',k:'p0',min:0.5,max:20,step:0.5},{n:'Duty',k:'p1',min:0.1,max:0.9,step:0.1}],
-  11: [{n:'Density',k:'p0',min:0.01,max:0.5,step:0.01},{n:'Speed',k:'p1',min:1,max:30,step:1}],
-  12: [{n:'RPM',k:'p0',min:1,max:30,step:1},{n:'Tail LEDs',k:'p1',min:5,max:60,step:1},
-       {n:'Dir (0=CW)',k:'p2',min:0,max:1,step:1}],
-  13: [{n:'Mode (0=solid,1=trail,2=dot)',k:'p0',min:0,max:2,step:1},{n:'Spread',k:'p1',min:0,max:10,step:1}],
-  14: [{n:'Sound (0-5)',k:'p0',min:0,max:5,step:1}],
-  15: [{n:'Lux threshold',k:'p0',min:10,max:2000,step:10}],
-  16: [{n:'Max distance (cm)',k:'p0',min:50,max:800,step:10}],
-  17: [],
+const VISUAL_TYPES = PRIMITIVES.map((p, t) => t).filter((t) => t > 0 && !PRIMITIVES[t].control);
+const CONTROL_TYPES = PRIMITIVES.map((p, t) => t).filter((t) => PRIMITIVES[t].control);
+const DEFAULT_COLORS = [[255, 255, 255], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
+const DEFAULT_ZONES = {t1: 33, t2: 66, c: [[0, 255, 0], [255, 255, 0], [255, 0, 0]]};
+
+const STRIP_NAMES = ['Inner Aura', 'Outer Aura', 'Inner Glow'];
+const RING_R = [88, 70, 52];  // radius of each strip in the preview
+const RING_W = 9;
+const SVG_SIZE = 200;
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Texts
+// ═══════════════════════════════════════════════════════════════════════════
+
+const TEXTS = {
+  en: {
+    none: "Empty",
+    dot: "Dot",
+    arc: "Arc",
+    trail: "Trail",
+    solid: "Solid",
+    gradient: "Gradient",
+    segment: "Segments",
+    pulse: "Pulse",
+    spin: "Spin",
+    rainbow: "Rainbow",
+    strobe: "Strobe",
+    sparkle: "Sparkle",
+    comet: "Comet",
+    threshold: "Threshold",
+    buzzer: "Buzzer",
+    lux_gate: "Light rule",
+    mmwave_gate: "Radar rule",
+    ha_presence_gate: "Presence rule",
+    dot_d: "A point at an angle, fixed or set by an entity. Good for clock hands.",
+    arc_d: "A lit arc between two angles. An entity can set its length.",
+    trail_d: "A progress bar around the ring, in one colour or shaded.",
+    solid_d: "The whole ring in one colour. Good as a background.",
+    gradient_d: "A shade from one colour to another along an arc.",
+    segment_d: "Up to four parts in proportion to their values.",
+    pulse_d: "The whole ring fades in and out.",
+    spin_d: "A point that keeps going round.",
+    rainbow_d: "All the colours, turning around the ring.",
+    strobe_d: "The whole ring flashes. Good for alarms.",
+    sparkle_d: "Random points that light up and go out.",
+    comet_d: "A point that goes round with a fading tail.",
+    threshold_d: "The colour depends on the value of an entity: low, middle or high.",
+    buzzer_d: "Plays a sound when an entity turns on.",
+    lux_gate_d: "Shows the profile only when the room is dark enough.",
+    mmwave_gate_d: "Shows the profile only when someone is near.",
+    ha_presence_gate_d: "Shows the profile only while a Home Assistant entity says someone is there.",
+    angle: "Angle°",
+    spread: "LEDs on each side",
+    start: "Start°",
+    end: "End°",
+    fill: "Fill",
+    one_color: "One colour",
+    gradient_fill: "Shaded",
+    value1: "Value 1",
+    value2: "Value 2",
+    value3: "Value 3",
+    value4: "Value 4",
+    cpm: "Cycles per minute",
+    min_bright: "Lowest brightness",
+    max_bright: "Highest brightness",
+    rpm: "Turns per minute",
+    direction: "Direction",
+    clockwise: "Clockwise",
+    anticlockwise: "Anticlockwise",
+    hz: "Flashes per second",
+    duty: "Share of time on",
+    density: "Share of LEDs lit",
+    changes: "Changes per second",
+    tail: "Tail (LEDs)",
+    show_as: "Show as",
+    whole_ring: "Whole ring",
+    sound: "Sound",
+    notify: "Notification",
+    alert: "Alert",
+    alarm: "Alarm",
+    chime: "Chime",
+    success: "Success",
+    error: "Error",
+    max_lux: "Show below (lux)",
+    max_cm: "Within (cm)",
+    color: "Colour",
+    brightness: "Brightness",
+    entity: "Entity",
+    from: "From",
+    to: "to",
+    zones: "Colour by value",
+    below: "Below",
+    above: "Above",
+    layer: "Layer",
+    layers: "Layers",
+    layers_hint: "The last layer covers the others.",
+    rules: "Rules for the profile",
+    choose: "Choose a primitive",
+    change: "Change",
+    cancel: "Cancel",
+    apply: "Apply",
+    clear: "Clear",
+    save: "Save to the board",
+    reload: "Reload",
+    rename: "Rename",
+    activate: "Activate",
+    active: "Active",
+    profile_name: "Profile name",
+    loading: "Loading profiles…",
+    read_error: "Cannot read the profiles",
+    action_error: "The board did not accept the change",
+    card_description: "Visual profile editor for The Circle LED rings",
+  },
+  it: {
+    none: "Vuoto",
+    dot: "Punto",
+    arc: "Arco",
+    trail: "Scia",
+    solid: "Tinta unita",
+    gradient: "Sfumatura",
+    segment: "Segmenti",
+    pulse: "Respiro",
+    spin: "Rotazione",
+    rainbow: "Arcobaleno",
+    strobe: "Lampeggio",
+    sparkle: "Scintille",
+    comet: "Cometa",
+    threshold: "Soglie",
+    buzzer: "Cicalino",
+    lux_gate: "Regola luce",
+    mmwave_gate: "Regola radar",
+    ha_presence_gate: "Regola presenza",
+    dot_d: "Un punto a un angolo, fisso o dato da un'entità. Ideale per le lancette.",
+    arc_d: "Un arco acceso tra due angoli. Un'entità può dare la lunghezza.",
+    trail_d: "Una barra di avanzamento sull'anello, in tinta unita o sfumata.",
+    solid_d: "Tutto l'anello di un colore. Ideale come sfondo.",
+    gradient_d: "Una sfumatura da un colore all'altro lungo un arco.",
+    segment_d: "Fino a quattro parti proporzionali ai valori.",
+    pulse_d: "Tutto l'anello si accende e si spegne piano.",
+    spin_d: "Un punto che gira di continuo.",
+    rainbow_d: "Tutti i colori che girano sull'anello.",
+    strobe_d: "Tutto l'anello lampeggia. Ideale per gli allarmi.",
+    sparkle_d: "Punti casuali che si accendono e si spengono.",
+    comet_d: "Un punto che gira con una coda che sfuma.",
+    threshold_d: "Il colore dipende dal valore di un'entità: basso, medio o alto.",
+    buzzer_d: "Suona quando un'entità si accende.",
+    lux_gate_d: "Mostra il profilo solo se la stanza è abbastanza buia.",
+    mmwave_gate_d: "Mostra il profilo solo se c'è qualcuno vicino.",
+    ha_presence_gate_d: "Mostra il profilo solo se un'entità di Home Assistant segnala una presenza.",
+    angle: "Angolo°",
+    spread: "LED per lato",
+    start: "Inizio°",
+    end: "Fine°",
+    fill: "Riempimento",
+    one_color: "Un colore",
+    gradient_fill: "Sfumato",
+    value1: "Valore 1",
+    value2: "Valore 2",
+    value3: "Valore 3",
+    value4: "Valore 4",
+    cpm: "Cicli al minuto",
+    min_bright: "Luminosità minima",
+    max_bright: "Luminosità massima",
+    rpm: "Giri al minuto",
+    direction: "Verso",
+    clockwise: "Orario",
+    anticlockwise: "Antiorario",
+    hz: "Lampeggi al secondo",
+    duty: "Quota di tempo acceso",
+    density: "Quota di LED accesi",
+    changes: "Cambi al secondo",
+    tail: "Coda (LED)",
+    show_as: "Mostra come",
+    whole_ring: "Tutto l'anello",
+    sound: "Suono",
+    notify: "Notifica",
+    alert: "Avviso",
+    alarm: "Allarme",
+    chime: "Campanello",
+    success: "Riuscito",
+    error: "Errore",
+    max_lux: "Mostra sotto (lux)",
+    max_cm: "Entro (cm)",
+    color: "Colore",
+    brightness: "Luminosità",
+    entity: "Entità",
+    from: "Da",
+    to: "a",
+    zones: "Colore in base al valore",
+    below: "Sotto",
+    above: "Oltre",
+    layer: "Livello",
+    layers: "Livelli",
+    layers_hint: "L'ultimo livello copre gli altri.",
+    rules: "Regole del profilo",
+    choose: "Scegli una primitiva",
+    change: "Cambia",
+    cancel: "Annulla",
+    apply: "Applica",
+    clear: "Svuota",
+    save: "Salva sulla scheda",
+    reload: "Ricarica",
+    rename: "Rinomina",
+    activate: "Attiva",
+    active: "Attivo",
+    profile_name: "Nome del profilo",
+    loading: "Carico i profili…",
+    read_error: "Impossibile leggere i profili",
+    action_error: "La scheda non ha accettato la modifica",
+    card_description: "Editor visuale dei profili per gli anelli LED The Circle",
+  },
+  fr: {
+    none: "Vide",
+    dot: "Point",
+    arc: "Arc",
+    trail: "Traînée",
+    solid: "Uni",
+    gradient: "Dégradé",
+    segment: "Segments",
+    pulse: "Pulsation",
+    spin: "Rotation",
+    rainbow: "Arc-en-ciel",
+    strobe: "Clignotement",
+    sparkle: "Étincelles",
+    comet: "Comète",
+    threshold: "Seuils",
+    buzzer: "Buzzer",
+    lux_gate: "Règle de lumière",
+    mmwave_gate: "Règle radar",
+    ha_presence_gate: "Règle de présence",
+    dot_d: "Un point à un angle fixe ou donné par une entité. Idéal pour les aiguilles.",
+    arc_d: "Un arc allumé entre deux angles. Une entité peut fixer sa longueur.",
+    trail_d: "Une barre de progression autour de l'anneau, unie ou dégradée.",
+    solid_d: "Tout l'anneau d'une couleur. Idéal comme fond.",
+    gradient_d: "Un dégradé d'une couleur à l'autre le long d'un arc.",
+    segment_d: "Jusqu'à quatre parts proportionnelles aux valeurs.",
+    pulse_d: "Tout l'anneau s'allume et s'éteint en douceur.",
+    spin_d: "Un point qui tourne sans arrêt.",
+    rainbow_d: "Toutes les couleurs qui tournent sur l'anneau.",
+    strobe_d: "Tout l'anneau clignote. Idéal pour les alarmes.",
+    sparkle_d: "Des points au hasard s'allument et s'éteignent.",
+    comet_d: "Un point qui tourne avec une queue qui s'estompe.",
+    threshold_d: "La couleur dépend de la valeur d'une entité : basse, moyenne ou haute.",
+    buzzer_d: "Émet un son quand une entité s'active.",
+    lux_gate_d: "Affiche le profil seulement si la pièce est assez sombre.",
+    mmwave_gate_d: "Affiche le profil seulement si quelqu'un est proche.",
+    ha_presence_gate_d: "Affiche le profil seulement si une entité Home Assistant signale une présence.",
+    angle: "Angle°",
+    spread: "LED de chaque côté",
+    start: "Début°",
+    end: "Fin°",
+    fill: "Remplissage",
+    one_color: "Une couleur",
+    gradient_fill: "Dégradé",
+    value1: "Valeur 1",
+    value2: "Valeur 2",
+    value3: "Valeur 3",
+    value4: "Valeur 4",
+    cpm: "Cycles par minute",
+    min_bright: "Luminosité minimale",
+    max_bright: "Luminosité maximale",
+    rpm: "Tours par minute",
+    direction: "Sens",
+    clockwise: "Horaire",
+    anticlockwise: "Antihoraire",
+    hz: "Éclats par seconde",
+    duty: "Part du temps allumé",
+    density: "Part de LED allumées",
+    changes: "Changements par seconde",
+    tail: "Queue (LED)",
+    show_as: "Afficher comme",
+    whole_ring: "Tout l'anneau",
+    sound: "Son",
+    notify: "Notification",
+    alert: "Alerte",
+    alarm: "Alarme",
+    chime: "Carillon",
+    success: "Réussite",
+    error: "Erreur",
+    max_lux: "Afficher sous (lux)",
+    max_cm: "À moins de (cm)",
+    color: "Couleur",
+    brightness: "Luminosité",
+    entity: "Entité",
+    from: "De",
+    to: "à",
+    zones: "Couleur selon la valeur",
+    below: "Sous",
+    above: "Au-dessus",
+    layer: "Calque",
+    layers: "Calques",
+    layers_hint: "Le dernier calque couvre les autres.",
+    rules: "Règles du profil",
+    choose: "Choisir une primitive",
+    change: "Changer",
+    cancel: "Annuler",
+    apply: "Appliquer",
+    clear: "Vider",
+    save: "Enregistrer sur la carte",
+    reload: "Recharger",
+    rename: "Renommer",
+    activate: "Activer",
+    active: "Actif",
+    profile_name: "Nom du profil",
+    loading: "Chargement des profils…",
+    read_error: "Impossible de lire les profils",
+    action_error: "La carte n'a pas accepté la modification",
+    card_description: "Éditeur visuel de profils pour les anneaux LED The Circle",
+  },
+  es: {
+    none: "Vacía",
+    dot: "Punto",
+    arc: "Arco",
+    trail: "Estela",
+    solid: "Color liso",
+    gradient: "Degradado",
+    segment: "Segmentos",
+    pulse: "Pulso",
+    spin: "Giro",
+    rainbow: "Arcoíris",
+    strobe: "Parpadeo",
+    sparkle: "Destellos",
+    comet: "Cometa",
+    threshold: "Umbrales",
+    buzzer: "Zumbador",
+    lux_gate: "Regla de luz",
+    mmwave_gate: "Regla de radar",
+    ha_presence_gate: "Regla de presencia",
+    dot_d: "Un punto en un ángulo fijo o dado por una entidad. Ideal para las agujas.",
+    arc_d: "Un arco encendido entre dos ángulos. Una entidad puede fijar su longitud.",
+    trail_d: "Una barra de progreso en el anillo, lisa o degradada.",
+    solid_d: "Todo el anillo de un color. Ideal como fondo.",
+    gradient_d: "Un degradado de un color a otro a lo largo de un arco.",
+    segment_d: "Hasta cuatro partes proporcionales a sus valores.",
+    pulse_d: "Todo el anillo se enciende y se apaga suavemente.",
+    spin_d: "Un punto que gira sin parar.",
+    rainbow_d: "Todos los colores girando en el anillo.",
+    strobe_d: "Todo el anillo parpadea. Ideal para alarmas.",
+    sparkle_d: "Puntos al azar que se encienden y se apagan.",
+    comet_d: "Un punto que gira con una cola que se desvanece.",
+    threshold_d: "El color depende del valor de una entidad: bajo, medio o alto.",
+    buzzer_d: "Suena cuando una entidad se activa.",
+    lux_gate_d: "Muestra el perfil solo si la habitación está bastante oscura.",
+    mmwave_gate_d: "Muestra el perfil solo si hay alguien cerca.",
+    ha_presence_gate_d: "Muestra el perfil solo si una entidad de Home Assistant indica presencia.",
+    angle: "Ángulo°",
+    spread: "LED por lado",
+    start: "Inicio°",
+    end: "Fin°",
+    fill: "Relleno",
+    one_color: "Un color",
+    gradient_fill: "Degradado",
+    value1: "Valor 1",
+    value2: "Valor 2",
+    value3: "Valor 3",
+    value4: "Valor 4",
+    cpm: "Ciclos por minuto",
+    min_bright: "Brillo mínimo",
+    max_bright: "Brillo máximo",
+    rpm: "Vueltas por minuto",
+    direction: "Sentido",
+    clockwise: "Horario",
+    anticlockwise: "Antihorario",
+    hz: "Destellos por segundo",
+    duty: "Parte del tiempo encendido",
+    density: "Parte de LED encendidos",
+    changes: "Cambios por segundo",
+    tail: "Cola (LED)",
+    show_as: "Mostrar como",
+    whole_ring: "Todo el anillo",
+    sound: "Sonido",
+    notify: "Notificación",
+    alert: "Aviso",
+    alarm: "Alarma",
+    chime: "Timbre",
+    success: "Éxito",
+    error: "Error",
+    max_lux: "Mostrar por debajo de (lux)",
+    max_cm: "A menos de (cm)",
+    color: "Color",
+    brightness: "Brillo",
+    entity: "Entidad",
+    from: "Desde",
+    to: "hasta",
+    zones: "Color según el valor",
+    below: "Por debajo de",
+    above: "Por encima",
+    layer: "Capa",
+    layers: "Capas",
+    layers_hint: "La última capa cubre las demás.",
+    rules: "Reglas del perfil",
+    choose: "Elige una primitiva",
+    change: "Cambiar",
+    cancel: "Cancelar",
+    apply: "Aplicar",
+    clear: "Vaciar",
+    save: "Guardar en la placa",
+    reload: "Recargar",
+    rename: "Renombrar",
+    activate: "Activar",
+    active: "Activo",
+    profile_name: "Nombre del perfil",
+    loading: "Cargando perfiles…",
+    read_error: "No se pueden leer los perfiles",
+    action_error: "La placa no aceptó el cambio",
+    card_description: "Editor visual de perfiles para los anillos LED The Circle",
+  },
+  de: {
+    none: "Leer",
+    dot: "Punkt",
+    arc: "Bogen",
+    trail: "Spur",
+    solid: "Einfarbig",
+    gradient: "Verlauf",
+    segment: "Segmente",
+    pulse: "Pulsieren",
+    spin: "Kreisen",
+    rainbow: "Regenbogen",
+    strobe: "Blinken",
+    sparkle: "Funkeln",
+    comet: "Komet",
+    threshold: "Schwellen",
+    buzzer: "Summer",
+    lux_gate: "Lichtregel",
+    mmwave_gate: "Radarregel",
+    ha_presence_gate: "Anwesenheitsregel",
+    dot_d: "Ein Punkt an einem festen oder von einer Entität bestimmten Winkel. Ideal für Uhrzeiger.",
+    arc_d: "Ein leuchtender Bogen zwischen zwei Winkeln. Eine Entität kann die Länge bestimmen.",
+    trail_d: "Ein Fortschrittsbalken auf dem Ring, einfarbig oder mit Verlauf.",
+    solid_d: "Der ganze Ring in einer Farbe. Ideal als Hintergrund.",
+    gradient_d: "Ein Farbverlauf entlang eines Bogens.",
+    segment_d: "Bis zu vier Teile im Verhältnis ihrer Werte.",
+    pulse_d: "Der ganze Ring wird sanft heller und dunkler.",
+    spin_d: "Ein Punkt, der ständig kreist.",
+    rainbow_d: "Alle Farben, die über den Ring wandern.",
+    strobe_d: "Der ganze Ring blinkt. Ideal für Alarme.",
+    sparkle_d: "Zufällige Punkte, die aufleuchten und erlöschen.",
+    comet_d: "Ein kreisender Punkt mit verblassendem Schweif.",
+    threshold_d: "Die Farbe hängt vom Wert einer Entität ab: niedrig, mittel oder hoch.",
+    buzzer_d: "Spielt einen Ton, wenn eine Entität angeht.",
+    lux_gate_d: "Zeigt das Profil nur, wenn der Raum dunkel genug ist.",
+    mmwave_gate_d: "Zeigt das Profil nur, wenn jemand in der Nähe ist.",
+    ha_presence_gate_d: "Zeigt das Profil nur, wenn eine Home-Assistant-Entität Anwesenheit meldet.",
+    angle: "Winkel°",
+    spread: "LEDs je Seite",
+    start: "Start°",
+    end: "Ende°",
+    fill: "Füllung",
+    one_color: "Eine Farbe",
+    gradient_fill: "Verlauf",
+    value1: "Wert 1",
+    value2: "Wert 2",
+    value3: "Wert 3",
+    value4: "Wert 4",
+    cpm: "Zyklen pro Minute",
+    min_bright: "Geringste Helligkeit",
+    max_bright: "Höchste Helligkeit",
+    rpm: "Umdrehungen pro Minute",
+    direction: "Richtung",
+    clockwise: "Im Uhrzeigersinn",
+    anticlockwise: "Gegen den Uhrzeigersinn",
+    hz: "Blitze pro Sekunde",
+    duty: "Anteil eingeschaltet",
+    density: "Anteil leuchtender LEDs",
+    changes: "Wechsel pro Sekunde",
+    tail: "Schweif (LEDs)",
+    show_as: "Anzeigen als",
+    whole_ring: "Ganzer Ring",
+    sound: "Ton",
+    notify: "Hinweis",
+    alert: "Warnung",
+    alarm: "Alarm",
+    chime: "Glocke",
+    success: "Erfolg",
+    error: "Fehler",
+    max_lux: "Anzeigen unter (Lux)",
+    max_cm: "Innerhalb (cm)",
+    color: "Farbe",
+    brightness: "Helligkeit",
+    entity: "Entität",
+    from: "Von",
+    to: "bis",
+    zones: "Farbe nach Wert",
+    below: "Unter",
+    above: "Darüber",
+    layer: "Ebene",
+    layers: "Ebenen",
+    layers_hint: "Die letzte Ebene verdeckt die anderen.",
+    rules: "Regeln des Profils",
+    choose: "Primitive wählen",
+    change: "Ändern",
+    cancel: "Abbrechen",
+    apply: "Anwenden",
+    clear: "Leeren",
+    save: "Auf dem Board speichern",
+    reload: "Neu laden",
+    rename: "Umbenennen",
+    activate: "Aktivieren",
+    active: "Aktiv",
+    profile_name: "Profilname",
+    loading: "Profile werden geladen…",
+    read_error: "Profile können nicht gelesen werden",
+    action_error: "Das Board hat die Änderung nicht angenommen",
+    card_description: "Visueller Profil-Editor für die LED-Ringe The Circle",
+  },
 };
 
-const STRIP_NAMES = ['Inner Aura','Outer Aura','Inner Glow'];
-const CTRL_NAMES = ['Buzzer','Lux Gate','mmWave Gate','HA Presence'];
-const CTRL_TYPES = [14,15,16,17];
-const SOUND_PRESETS = ['notify','alert','alarm','chime','success','error'];
-
-// Ring radii for SVG preview (outer → inner)
-const RING_R = [88, 70, 52];
-const RING_W = 12;
-const SVG_SIZE = 200;
-const SVG_CX = 100, SVG_CY = 100;
+/// Text in the language of the user; English if the language or the text is missing.
+const text = (lang, key) =>
+  (TEXTS[String(lang || 'en').slice(0, 2)] || TEXTS.en)[key] ?? TEXTS.en[key] ?? key;
 
 // ═══════════════════════════════════════════════════════════════════════════
-// SVG Ring Renderer
+// LED engine: the same rules as components/the_circle/primitive.h
 // ═══════════════════════════════════════════════════════════════════════════
 
-class RingRenderer {
+const LedEngine = {
   /**
-   * Render all visual layers of a profile into an SVG string.
-   * @param {Object} profile  Parsed profile config from JSON sensor
-   * @param {number[]} leds   LED counts per strip [263, 132, 111]
-   * @param {number} now      Current time in ms (for animation)
-   * @returns {string}        SVG content (inner elements, no <svg> wrapper)
+   * Colours of one ring.
+   * @param {Object[]} layers  Layers as in the profile JSON (t, c, p, int, eid, hv, vn, vx, th)
+   * @param {number} n         Number of LEDs
+   * @param {number} now       Time in ms, for the animated primitives
+   * @returns {number[][]}     One [r,g,b] per LED
    */
-  static render(profile, leds, now) {
-    let svg = '';
-    // Background rings
-    for (let s = 0; s < 3; s++) {
-      if (leds[s] === 0) continue;  // strip not fitted
-      svg += `<circle cx="${SVG_CX}" cy="${SVG_CY}" r="${RING_R[s]}" fill="none" stroke="#222244" stroke-width="${RING_W}" opacity="0.5"/>`;
+  render(layers, n, now) {
+    const leds = Array.from({length: n}, () => [0, 0, 0]);
+    // Painter's algorithm: the last layer wins, whatever order the JSON has
+    for (const layer of [...(layers || [])].sort((a, b) => a.i - b.i)) {
+      this.draw[PRIMITIVES[layer.t]?.key]?.(leds, this.view(layer, n), n, now);
     }
-    if (!profile || !profile.s) return svg;
-    // Render each strip's layers
-    for (const strip of profile.s) {
-      const si = strip.i;
-      if (si < 0 || si >= 3) continue;
-      const r = RING_R[si];
-      if (leds[si] === 0) continue;
-      const nl = leds[si] || 100;
-      if (!strip.l) continue;
-      for (const layer of strip.l) {
-        svg += this.renderPrimitive(layer, r, nl, now);
-      }
-    }
-    return svg;
-  }
+    return leds;
+  },
 
-  static renderPrimitive(layer, r, numLeds, now) {
-    const t = layer.t;
-    const c = layer.c || [[255,255,255],[0,0,0],[0,0,0],[0,0,0]];
-    const p = layer.p || [0,0,0,0,0,0,0,0];
-    const int_ = (layer.int || 255) / 255;
-    const col = (ci) => {
-      const cc = c[ci] || [255,255,255];
-      return `rgba(${cc[0]},${cc[1]},${cc[2]},${int_})`;
+  led: (deg, n) => Math.floor(((deg % 360) + 360) % 360 * n / 360) % n,
+
+  // LEDs from the first to the last of a clockwise arc
+  span(start, end, n) {
+    if (end - start >= 360) return n - 1;
+    const span = this.led(end, n) - this.led(start, n);
+    return span >= 0 ? span : span + n;
+  },
+
+  // What a primitive needs to draw: parameters, mapped value, final colours
+  view(layer, n) {
+    const p = layer.p || [];
+    const value = Number(layer.hv) || 0;
+    const min = layer.vn ?? 0, max = layer.vx ?? 100;
+    const mapped = max === min ? 0 : Math.min(1, Math.max(0, (value - min) / (max - min)));
+    const dim = (c) => (c || [0, 0, 0]).map((v) => Math.floor(v * (layer.int ?? 255) / 255));
+    const th = layer.th || {};
+    const zone = value < (th.t1 ?? 33) ? 0 : value < (th.t2 ?? 66) ? 1 : 2;
+    const zoneColor = dim((th.c || DEFAULT_ZONES.c)[zone]);
+    return {
+      p: (i, fallback = 0) => p[i] ?? fallback,
+      raw: value,
+      bound: !!layer.eid,
+      angle: mapped * 360,
+      zoneColor,
+      plain: (i) => dim((layer.c || DEFAULT_COLORS)[i]),
+      color: (i = 0) => (th.on && layer.eid ? zoneColor : dim((layer.c || DEFAULT_COLORS)[i])),
+      int: (layer.int ?? 255) / 255,
+      led: (deg) => this.led(deg, n),
+      span: (a, b) => this.span(a, b, n),
     };
-    // Use ha_value if available for bound primitives
-    const hv = layer.hv;
-    const haAngle = (hv !== undefined && layer.eid) ?
-      ((hv - (layer.vn||0)) / ((layer.vx||100) - (layer.vn||0))) * 360 : null;
+  },
 
-    switch(t) {
-      case 1: return this.svgDot(r, haAngle !== null ? haAngle : p[0], p[1], col(0));
-      case 2: return this.svgArc(r, p[0], haAngle !== null ? p[0]+haAngle : p[1], col(0));
-      case 3: {
-        const tStart = p[0] || 0;
-        const tEnd = haAngle !== null ? tStart + haAngle : (p[1] || 0);
-        const tMode = p[2] || 0; // 0=solid, 1=gradient
-        if (tMode === 1) return this.svgGradientArc(r, tStart, tEnd, c[0], c[1]||[0,0,0], int_);
-        return this.svgArc(r, tStart, tEnd, col(0));
+  // Turns per minute → angle, clockwise or not
+  turn: (now, rpm, ccw) => {
+    const a = (now / 60000 * rpm * 360) % 360;
+    return ccw ? 360 - a : a;
+  },
+
+  point(leds, center, spread, color, n) {
+    for (let d = -spread; d <= spread; d++) leds[(((center + d) % n) + n) % n] = color;
+  },
+
+  draw: {
+    dot(leds, v, n) {
+      LedEngine.point(leds, v.led(v.bound ? v.angle : v.p(0)), Math.trunc(v.p(1)), v.color(), n);
+    },
+    arc(leds, v, n) {
+      const start = v.led(v.p(0)), span = v.span(v.p(0), v.bound ? v.p(0) + v.angle : v.p(1));
+      for (let i = 0; i <= span; i++) leds[(start + i) % n] = v.color();
+    },
+    trail(leds, v, n) {
+      if (v.p(2) >= 1) return LedEngine.draw.gradient(leds, v, n);
+      if (v.span(v.p(0), v.bound ? v.p(0) + v.angle : v.p(1)) > 0) LedEngine.draw.arc(leds, v, n);
+    },
+    solid(leds, v) { leds.fill(v.color()); },
+    gradient(leds, v, n) {
+      const start = v.led(v.p(0)), span = v.span(v.p(0), v.bound ? v.p(0) + v.angle : v.p(1));
+      const a = v.color(0), b = v.plain(1);
+      for (let i = 0; span > 0 && i <= span; i++) {
+        leds[(start + i) % n] = a.map((x, k) => Math.trunc(x + i / span * (b[k] - x)));
       }
-      case 4: return this.svgCircle(r, col(0));
-      case 5: return this.svgGradientArc(r, p[0], haAngle !== null ? p[0]+haAngle : p[1], c[0], c[1], int_);
-      case 6: return this.svgSegments(r, p, c, int_);
-      case 7: { // Pulse – render as semi-transparent circle
-        const phase = (Math.sin(now/1000 * Math.PI * 2 * (p[0]||30)/60) + 1) / 2;
-        const b = (p[1]||0.1) + phase * ((p[2]||1) - (p[1]||0.1));
-        return this.svgCircle(r, `rgba(${c[0][0]},${c[0][1]},${c[0][2]},${b * int_})`);
+    },
+    segment(leds, v, n) {
+      const values = [0, 1, 2, 3].map((i) => (i === 0 && v.bound ? v.raw : v.p(i)));
+      const total = values.reduce((a, b) => a + b, 0);
+      if (total <= 0) return;
+      let pos = 0;
+      values.forEach((value, i) => {
+        const count = Math.trunc(value * n / total);
+        for (let k = 0; k < count && pos < n; k++) leds[pos++] = v.color(i);
+      });
+    },
+    pulse(leds, v, n, now) {
+      const period = 60000 / (v.p(0) > 0 ? v.p(0) : 30);
+      const wave = 0.5 + 0.5 * Math.sin(now % period / period * 2 * Math.PI);
+      const level = v.p(1) + (v.p(2) - v.p(1)) * wave;
+      leds.fill(v.color().map((x) => Math.trunc(x * level)));
+    },
+    spin(leds, v, n, now) {
+      const a = LedEngine.turn(now, v.p(1) > 0 ? v.p(1) : 10, v.p(2) !== 0);
+      LedEngine.point(leds, v.led(a), Math.trunc(v.p(0)), v.color(), n);
+    },
+    rainbow(leds, v, n, now) {
+      const offset = LedEngine.turn(now, v.p(0) > 0 ? v.p(0) : 5, false);
+      for (let i = 0; i < n; i++) leds[i] = LedEngine.hue((i * 360 / n + offset) % 360, v.int);
+    },
+    strobe(leds, v, n, now) {
+      const period = 1000 / (v.p(0) > 0 ? v.p(0) : 2);
+      const duty = v.p(1) > 0 && v.p(1) <= 1 ? v.p(1) : 0.5;
+      if (now % period / period < duty) leds.fill(v.color());
+    },
+    sparkle(leds, v, n, now) {
+      const limit = Math.trunc(Math.min(1, v.p(0)) * 65535);
+      const seed = Math.trunc(now * (v.p(1) > 0 ? v.p(1) : 10) / 1000);
+      for (let i = 0; i < n; i++) {
+        let h = Math.imul(i, 2654435761) ^ Math.imul(seed, 2246822519);
+        h ^= h >>> 16;
+        h = Math.imul(h, 0x45d9f3b);
+        h ^= h >>> 16;
+        if ((h & 0xFFFF) < limit) leds[i] = v.color();
       }
-      case 8: { // Spin
-        const angle = ((now/60000) * (p[1]||10) * 360) % 360;
-        const a = p[2] ? 360 - angle : angle;
-        return this.svgDot(r, a, p[0], col(0));
+    },
+    comet(leds, v, n, now) {
+      const ccw = v.p(2) !== 0;
+      const head = v.led(LedEngine.turn(now, v.p(0) > 0 ? v.p(0) : 10, ccw));
+      const tail = Math.max(1, Math.trunc(v.p(1)));
+      leds[head] = v.color();
+      for (let t = 1; t <= tail; t++) {
+        const i = (((ccw ? head + t : head - t) % n) + n) % n;
+        leds[i] = v.color().map((x) => Math.trunc(x * (1 - t / (tail + 1))));
       }
-      case 9: return this.svgRainbow(r, now, p[0]||5, int_);
-      case 10: { // Strobe
-        const period = 1000 / (p[0]||2);
-        const on = (now % period) / period < (p[1]||0.5);
-        return on ? this.svgCircle(r, col(0)) : '';
-      }
-      case 11: return this.svgSparkle(r, numLeds, p[0]||0.1, col(0), now, p[1]||10);
-      case 12: return this.svgComet(r, now, p[0]||10, p[1]||20, p[2], c[0], int_, numLeds);
-      case 13: { // Threshold
-        const tc = layer.th;
-        if (!tc || !tc.on) return '';
-        const thc = tc.c || [[0,255,0],[255,255,0],[255,0,0]];
-        const v = hv || 0;
-        const ci = v < (tc.t1||33) ? 0 : v < (tc.t2||66) ? 1 : 2;
-        const cc = `rgba(${thc[ci][0]},${thc[ci][1]},${thc[ci][2]},${int_})`;
-        if (p[0] === 1) return this.svgArc(r, 0, haAngle||180, cc);
-        if (p[0] === 2) return this.svgDot(r, haAngle||0, p[1], cc);
-        return this.svgCircle(r, cc);
-      }
-      default: return '';
-    }
-  }
+    },
+    threshold(leds, v, n) {
+      if (!v.bound) return;
+      const mode = Math.trunc(v.p(0));
+      if (mode === 1) leds.fill(v.zoneColor, 0, v.led(v.angle) + 1);
+      else if (mode === 2) LedEngine.point(leds, v.led(v.angle), Math.trunc(v.p(1)), v.zoneColor, n);
+      else leds.fill(v.zoneColor);
+    },
+  },
 
-  // ── SVG drawing helpers ──────────────────────────────────────────────
+  hue(h, value) {
+    const x = 1 - Math.abs((h / 60) % 2 - 1);
+    const rgb = [[1, x, 0], [x, 1, 0], [0, 1, x], [0, x, 1], [x, 0, 1], [1, 0, x]][Math.floor(h / 60) % 6];
+    return rgb.map((c) => Math.trunc(c * value * 255));
+  },
+};
 
-  static svgDot(r, angle, spread, color) {
-    const a = (angle - 90) * Math.PI / 180;
-    const x = SVG_CX + r * Math.cos(a);
-    const y = SVG_CY + r * Math.sin(a);
-    const sz = RING_W/2 + (spread||0) * 1.5;
-    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${sz}" fill="${color}"/>`;
-  }
+// ═══════════════════════════════════════════════════════════════════════════
+// Demonstrations: a looping SVG for each primitive
+// The card shows them where a primitive is chosen; tools/make-animations.mjs
+// writes the same drawings to images/ for the README files.
+// ═══════════════════════════════════════════════════════════════════════════
 
-  static svgArc(r, startDeg, endDeg, color) {
-    if (Math.abs(endDeg - startDeg) < 0.5) return '';
-    if (Math.abs(endDeg - startDeg) >= 359.5) return this.svgCircle(r, color);
-    const s = (startDeg - 90) * Math.PI / 180;
-    const e = (endDeg - 90) * Math.PI / 180;
-    const x1 = SVG_CX + r * Math.cos(s), y1 = SVG_CY + r * Math.sin(s);
-    const x2 = SVG_CX + r * Math.cos(e), y2 = SVG_CY + r * Math.sin(e);
-    const large = (endDeg - startDeg) > 180 ? 1 : 0;
-    return `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${color}" stroke-width="${RING_W}" stroke-linecap="round"/>`;
-  }
+const DEMO_MS = 4000;      // length of the loop
+const DEMO_FRAMES = 48;    // 12 per second
+const DEMO_LEDS = 48;
+const DEMO_OFF = '#26264a';
 
-  static svgCircle(r, color) {
-    return `<circle cx="${SVG_CX}" cy="${SVG_CY}" r="${r}" fill="none" stroke="${color}" stroke-width="${RING_W}"/>`;
-  }
+// 0 → 1 → 0 over the loop, resting at the top
+const swell = (t) => Math.min(1, 1.25 * (1 - Math.abs(2 * t - 1)));
+const bound = {eid: 'demo'};
+const CLOCK = [{t: 1, c: [[255, 60, 60]], p: [300, 2]}, {t: 1, c: [[60, 220, 120]], p: [60, 1]}];
 
-  static svgGradientArc(r, startDeg, endDeg, c1, c2, int_) {
-    // Approximate gradient with 8 arc segments
-    const steps = 8;
-    const span = endDeg - startDeg;
-    if (Math.abs(span) < 1) return '';
-    let svg = '';
-    for (let i = 0; i < steps; i++) {
-      const t = i / steps;
-      const t2 = (i+1) / steps;
-      const cr = Math.round(c1[0] + t * (c2[0]-c1[0]));
-      const cg = Math.round(c1[1] + t * (c2[1]-c1[1]));
-      const cb = Math.round(c1[2] + t * (c2[2]-c1[2]));
-      svg += this.svgArc(r, startDeg + span*t, startDeg + span*t2, `rgba(${cr},${cg},${cb},${int_})`);
-    }
-    return svg;
-  }
+// Layers of each demonstration at time t (0–1 of the loop)
+const DEMOS = {
+  dot: (t) => [{t: 1, c: [[255, 170, 0]], p: [0, 1], ...bound, hv: t * 100}],
+  arc: (t) => [{t: 2, c: [[0, 200, 255]], p: [300, 0], ...bound, hv: 8 + 50 * swell(t)}],
+  trail: (t) => [{t: 3, c: [[0, 220, 90], [255, 40, 40]], p: [0, 0, 1], ...bound, hv: 100 * swell(t)}],
+  solid: () => [{t: 4, c: [[150, 60, 255]], p: []}],
+  gradient: (t) => [{t: 5, c: [[255, 60, 0], [0, 90, 255]], p: [180, 0], ...bound, hv: 30 + 69 * swell(t)}],
+  segment: (t) => [{t: 6, c: [[255, 70, 70], [255, 200, 0], [0, 200, 120], [0, 130, 255]],
+    p: [10 + 60 * swell(t), 25, 20, 15]}],
+  pulse: () => [{t: 7, c: [[0, 200, 160]], p: [30, 0.08, 1]}],
+  spin: () => [{t: 8, c: [[255, 220, 0]], p: [2, 15, 0]}],
+  rainbow: () => [{t: 9, p: [15]}],
+  strobe: () => [{t: 10, c: [[255, 40, 40]], p: [1, 0.5]}],
+  sparkle: () => [{t: 11, c: [[200, 220, 255]], p: [0.18, 6]}],
+  comet: () => [{t: 12, c: [[0, 255, 200]], p: [15, 14, 0]}],
+  threshold: (t) => [{t: 13, p: [1], ...bound, hv: 99 * swell(t), th: {on: 1}}],
+  // Rules: the profile (here a clock) and what decides whether it shows
+  buzzer: () => CLOCK,
+  lux_gate: (t) => (t >= 0.5 ? CLOCK : []),
+  mmwave_gate: (t) => (t >= 0.3 && t < 0.8 ? CLOCK : []),
+  ha_presence_gate: (t) => (t >= 0.5 ? CLOCK : []),
+};
 
-  static svgSegments(r, p, c, int_) {
-    const vals = [p[0]||0, p[1]||0, p[2]||0, p[3]||0];
-    const total = vals.reduce((a,b) => a+b, 0);
-    if (total <= 0) return '';
-    let svg = '', pos = 0;
-    for (let i = 0; i < 4; i++) {
-      if (vals[i] <= 0) continue;
-      const span = vals[i] / total * 360;
-      const cc = c[i] || [128,128,128];
-      svg += this.svgArc(r, pos, pos + span - 1, `rgba(${cc[0]},${cc[1]},${cc[2]},${int_})`);
-      pos += span;
-    }
-    return svg;
-  }
+// A part of the drawing shown only from a to b of the loop. Without movement
+// (live = false) it is there or not, as in the middle of the loop.
+const during = (a, b, live, attributes, content) => {
+  if (!live) return a <= 0.5 && 0.5 < b ? `<g ${attributes}>${content}</g>` : '';
+  const times = [0, a, b].filter((x, i) => i === 0 || (x > 0 && x < 1));
+  const values = times.map((x) => (x >= a && x < b ? 'inline' : 'none'));
+  return `<g ${attributes} display="${values[0]}">${content}<animate attributeName="display" dur="${DEMO_MS}ms" ` +
+    `repeatCount="indefinite" calcMode="discrete" keyTimes="${times.join(';')}" values="${values.join(';')}"/></g>`;
+};
 
-  static svgRainbow(r, now, rpm, int_) {
-    const offset = ((now/60000) * rpm * 360) % 360;
-    const steps = 24;
-    let svg = '';
-    for (let i = 0; i < steps; i++) {
-      const hue = (i / steps * 360 + offset) % 360;
-      const [cr,cg,cb] = this.hsvToRgb(hue, 1, 1);
-      const s = i / steps * 360, e = (i+1) / steps * 360;
-      svg += this.svgArc(r, s, e, `rgba(${cr},${cg},${cb},${int_})`);
-    }
-    return svg;
-  }
+const person = (x, y, animation = '') =>
+  `<g fill="#cfd3ff"><circle cx="${x}" cy="${y - 13}" r="7"/><path d="M${x - 12} ${y + 16}v-8a12 12 0 0 1 24 0v8z"/>${animation}</g>`;
 
-  static svgSparkle(r, numLeds, density, color, now, speed) {
-    const seed = Math.floor(now * speed / 1000);
-    let svg = '';
-    for (let i = 0; i < numLeds; i++) {
-      let h = (i * 2654435761 ^ seed * 2246822519) >>> 0;
-      h = ((h ^ (h >> 16)) * 0x45d9f3b) >>> 0;
-      if ((h & 0xFFFF) < density * 65535) {
-        svg += this.svgDot(r, i * 360 / numLeds, 0, color);
-      }
-    }
-    return svg;
-  }
+const animate = (attribute, times, values, transform) =>
+  `<animate${transform ? 'Transform' : ''} attributeName="${attribute}"${transform ? ` type="${transform}"` : ''} ` +
+  `dur="${DEMO_MS}ms" repeatCount="indefinite" keyTimes="${times.join(';')}" values="${values.join(';')}"/>`;
 
-  static svgComet(r, now, rpm, tailLen, ccw, c, int_, numLeds) {
-    const angle = ((now/60000) * rpm * 360) % 360;
-    const a = ccw ? 360 - angle : angle;
-    const ledAngle = 360 / numLeds;
-    let svg = '';
-    // Tail (fading)
-    for (let t = tailLen; t > 0; t--) {
-      const fade = 1 - t / (tailLen + 1);
-      const ta = ccw ? a + t * ledAngle : a - t * ledAngle;
-      svg += this.svgDot(r, ta, 0, `rgba(${c[0]},${c[1]},${c[2]},${fade * int_})`);
-    }
-    // Head
-    svg += this.svgDot(r, a, 1, `rgba(${c[0]},${c[1]},${c[2]},${int_})`);
-    return svg;
-  }
+// Symbols in the middle of the rules
+const DEMO_SYMBOLS = {
+  buzzer: (live) =>
+    `<g fill="#ffb020"><path d="M100 78c-11 0-17 8-17 19v10l-6 8h46l-6-8V97c0-11-6-19-17-19z"/><circle cx="100" cy="120" r="5"/>${
+      live ? animate('transform', [0, 0.5, 0.54, 0.58, 0.62, 0.66, 0.7, 0.74, 0.78, 1],
+        [0, 0, 14, -14, 14, -14, 14, -14, 0, 0].map((a) => `${a} 100 80`), 'rotate') : ''}</g>` +
+    during(0.5, 0.8, live, 'fill="none" stroke="#ffb020" stroke-width="4" stroke-linecap="round"',
+      '<path d="M70 84a22 22 0 0 0 0 26M130 84a22 22 0 0 1 0 26"/>'),
+  lux_gate: (live) =>
+    during(0, 0.5, live, 'stroke="#ffd34d" stroke-width="5" stroke-linecap="round"',
+      '<circle cx="100" cy="100" r="12" fill="#ffd34d" stroke="none"/>' +
+      '<path d="M100 72v6M100 122v6M72 100h6M122 100h6M80 80l4 4M116 116l4 4M80 120l4-4M116 84l4-4"/>') +
+    during(0.5, 1, live, 'fill="#cfd3ff"', '<path d="M104 78a23 23 0 1 0 18 34a20 20 0 0 1-18-34z"/>'),
+  mmwave_gate: (live) =>
+    '<path d="M70 92a14 14 0 0 1 0 16M78 86a24 24 0 0 1 0 28" fill="none" stroke="#33ccff" stroke-width="4" stroke-linecap="round"/>' +
+    person(108, 100, live ? animate('transform', [0, 0.3, 0.8, 1], ['24 0', '0 0', '0 0', '24 0'], 'translate') +
+      animate('opacity', [0, 0.3, 0.8, 1], [0, 1, 1, 0]) : ''),
+  ha_presence_gate: (live) =>
+    '<path d="M100 62l38 32h-8v36H70V94h-8z" fill="none" stroke="#8f95d9" stroke-width="5" stroke-linejoin="round"/>' +
+    during(0.5, 1, live, '', person(100, 110)),
+};
 
-  static hsvToRgb(h, s, v) {
-    const c = v * s, x = c * (1 - Math.abs((h/60) % 2 - 1)), m = v - c;
-    let r=0, g=0, b=0;
-    if (h<60){r=c;g=x;} else if(h<120){r=x;g=c;} else if(h<180){g=c;b=x;}
-    else if(h<240){g=x;b=c;} else if(h<300){r=x;b=c;} else{r=c;b=x;}
-    return [Math.round((r+m)*255), Math.round((g+m)*255), Math.round((b+m)*255)];
+const hex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+
+/**
+ * SVG circles for one ring, animated with SMIL (it also works in <img>).
+ * @param {function(number): Object[]} layersAt  Layers at time t (0–1)
+ */
+function animatedRing(layersAt, {leds = DEMO_LEDS, radius = 80, size = 4.4, frames = DEMO_FRAMES} = {}) {
+  const film = Array.from({length: frames}, (_, f) =>
+    LedEngine.render(layersAt(f / frames).map((l, i) => ({i, ...l})), leds, f / frames * DEMO_MS));
+  let svg = '';
+  for (let i = 0; i < leds; i++) {
+    const a = (i / leds * 360 - 90) * Math.PI / 180;
+    const colors = film.map((frame) => (frame[i].some((v) => v > 0) ? hex(frame[i]) : DEMO_OFF));
+    // Only the frames where the colour changes
+    const keys = colors.map((c, f) => f).filter((f) => f === 0 || colors[f] !== colors[f - 1]);
+    const animation = keys.length < 2 ? '' :
+      `<animate attributeName="fill" dur="${DEMO_MS}ms" repeatCount="indefinite" calcMode="discrete" keyTimes="${
+        keys.map((f) => +(f / frames).toFixed(4)).join(';')}" values="${keys.map((f) => colors[f]).join(';')}"/>`;
+    svg += `<circle cx="${(100 + radius * Math.cos(a)).toFixed(1)}" cy="${(100 + radius * Math.sin(a)).toFixed(1)}" r="${size}" fill="${colors[0]}"${
+      animation ? `>${animation}</circle>` : '/>'}`;
   }
+  return svg;
+}
+
+const demoFrame = (content, label) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-label="${esc(label)}">` +
+  `<rect width="200" height="200" rx="16" fill="#12122a"/>${content}</svg>`;
+
+/**
+ * The demonstration of a primitive as a complete SVG document.
+ * @param {boolean} live  false: a still picture, from the middle of the loop
+ */
+function demoSvg(type, live = true) {
+  const {key} = PRIMITIVES[type];
+  if (!DEMOS[key]) return '';
+  const ring = live ? animatedRing(DEMOS[key]) : animatedRing(() => DEMOS[key](0.5), {frames: 1});
+  return demoFrame(ring + (DEMO_SYMBOLS[key]?.(live) || ''), key);
+}
+
+/// A clock with a rainbow around it: what composing primitives means.
+function heroSvg() {
+  const clock = () => [
+    {t: 1, c: [[255, 60, 60]], p: [305, 2]},
+    {t: 1, c: [[60, 220, 120]], p: [60, 1]},
+    {t: 12, c: [[90, 160, 255]], p: [15, 10, 0]},
+  ];
+  return demoFrame(animatedRing(() => [{t: 9, p: [15], int: 150}], {leds: 60, radius: 88, size: 3.6}) +
+    animatedRing(clock, {leds: 60, radius: 72, size: 3.2}), 'The Circle');
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -286,21 +876,24 @@ class RingRenderer {
 class TheCircleCard extends HTMLElement {
   constructor() {
     super();
-    this.attachShadow({mode:'open'});
+    this.attachShadow({mode: 'open'});
     this._config = {};
     this._hass = null;
-    this._profiles = null;    // parsed profiles_list
-    this._profileCfg = null;  // parsed profile_config (current editing)
+    this._profiles = null;    // answer of get_profiles
+    this._profileCfg = null;  // answer of get_profile for the selected profile
     this._selProfile = 0;
     this._selStrip = 0;
     this._selLayer = -1;      // -1 = none selected
     this._selCtrl = -1;
-    this._editData = {};      // local edit state for current layer
+    this._draft = null;       // what the open editor holds, see _openDraft()
+    this._choosing = false;   // the gallery of primitives is open
+    this._images = {};        // demonstrations already drawn
     this._animFrame = null;
     this._lastRender = 0;
     this._signal = null;      // last state seen on profiles_entity
     this._fetchTimer = null;
     this._error = null;       // shown in the card when reading fails
+    this._actionError = null; // shown in the card when an action fails
   }
 
   // ── HA Card lifecycle ──────────────────────────────────────────────
@@ -327,6 +920,8 @@ class TheCircleCard extends HTMLElement {
     }
     this._updateLiveValues();
   }
+
+  _t(key) { return text(this._hass?.language, key); }
 
   // Several changes in a row (a preset script) cause a single read.
   _scheduleFetch(delay = 300) {
@@ -374,7 +969,6 @@ class TheCircleCard extends HTMLElement {
 
   getCardSize() { return 8; }
 
-  static getConfigElement() { return document.createElement('div'); }
   static getStubConfig() {
     return {
       profiles_entity: 'sensor.the_circle_profiles_list',
@@ -382,57 +976,51 @@ class TheCircleCard extends HTMLElement {
     };
   }
 
-  // ── Service call helper ────────────────────────────────────────────
+  // ── Actions of the component ───────────────────────────────────────
 
-  _callService(service, data) {
-    if (!this._hass) return Promise.resolve();
-    return this._hass.callService('esphome', `${this._config.device}_${service}`, data)
-      .catch((err) => console.error(`[the-circle-card] ${service} failed`, err));
+  /// Returns false, and says so in the card, if the board refused the action.
+  async _callService(service, data) {
+    if (!this._hass) return false;
+    try {
+      await this._hass.callService('esphome', `${this._config.device}_${service}`, data);
+      this._actionError = null;
+      return true;
+    } catch (err) {
+      console.error(`[the-circle-card] ${service} failed`, err);
+      this._actionError = err?.message || String(err);
+      this._render();
+      return false;
+    }
   }
-
-  _requestProfileConfig() { this._scheduleFetch(0); }
 
   // ── Main render ────────────────────────────────────────────────────
 
   _render() {
     const root = this.shadowRoot;
-    const profiles = this._profiles;
-    const cfg = this._profileCfg;
-    const leds = profiles ? profiles.leds : [263,132,111];
-
+    const error = this._actionError
+      ? `<div class="error">${this._t('action_error')}: ${esc(this._actionError)}</div>` : '';
     root.innerHTML = `
       <style>${this._styles()}</style>
       <ha-card>
         <div class="card-content">
-          ${this._renderPreview(cfg, leds)}
-          ${this._renderProfileBar(profiles)}
+          <div class="preview"><canvas id="rings" width="${SVG_SIZE * 2}" height="${SVG_SIZE * 2}"></canvas></div>
+          ${this._renderProfileBar()}
+          ${error}
           ${this._renderStripTabs()}
-          ${this._renderLayers(cfg)}
-          ${this._renderControlLayers(cfg)}
-          ${this._renderActions()}
+          ${this._renderLayers()}
+          ${this._renderControlLayers()}
+          <div class="actions">
+            <button class="btn-accent" data-act="save">💾 ${this._t('save')}</button>
+            <button class="btn-sm" data-act="reload">↻ ${this._t('reload')}</button>
+          </div>
         </div>
       </ha-card>
     `;
-
-    // Attach event listeners
     this._attachEvents(root);
-
-    // Start animation loop for preview
     this._startAnimation();
   }
 
-  // ── SVG Preview ────────────────────────────────────────────────────
-
-  _renderPreview(cfg, leds) {
-    const now = Date.now();
-    const content = RingRenderer.render(cfg, leds, now);
-    return `
-      <div class="preview">
-        <svg id="ring-svg" viewBox="0 0 ${SVG_SIZE} ${SVG_SIZE}" xmlns="http://www.w3.org/2000/svg">
-          ${content}
-        </svg>
-      </div>`;
-  }
+  // ── Preview ────────────────────────────────────────────────────────
 
   _startAnimation() {
     if (this._animFrame) cancelAnimationFrame(this._animFrame);
@@ -440,15 +1028,38 @@ class TheCircleCard extends HTMLElement {
       const now = Date.now();
       if (now - this._lastRender > 50) { // 20fps for preview
         this._lastRender = now;
-        const svg = this.shadowRoot.getElementById('ring-svg');
-        if (svg && this._profileCfg) {
-          const leds = this._profiles ? this._profiles.leds : [263,132,111];
-          svg.innerHTML = RingRenderer.render(this._profileCfg, leds, now);
-        }
+        this._drawPreview(now);
       }
       this._animFrame = requestAnimationFrame(animate);
     };
     this._animFrame = requestAnimationFrame(animate);
+  }
+
+  _drawPreview(now) {
+    const canvas = this.shadowRoot.getElementById('rings');
+    const ctx = canvas?.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    ctx.clearRect(0, 0, SVG_SIZE, SVG_SIZE);
+    ctx.lineWidth = RING_W;
+    const leds = this._profiles?.leds || [263, 133, 0];
+    leds.forEach((n, s) => {
+      if (!n) return;  // strip not fitted
+      ctx.strokeStyle = '#1c1c38';
+      ctx.beginPath();
+      ctx.arc(100, 100, RING_R[s], 0, 2 * Math.PI);
+      ctx.stroke();
+      const layers = this._profileCfg?.s?.find((x) => x.i === s)?.l;
+      if (!layers?.length) return;
+      LedEngine.render(layers, n, now).forEach((c, i) => {
+        if (!c[0] && !c[1] && !c[2]) return;
+        const a = (i / n) * 2 * Math.PI - Math.PI / 2;
+        ctx.strokeStyle = `rgb(${c.join(',')})`;
+        ctx.beginPath();
+        ctx.arc(100, 100, RING_R[s], a, a + (2 * Math.PI) / n + 0.004);
+        ctx.stroke();
+      });
+    });
   }
 
   connectedCallback() {
@@ -461,30 +1072,36 @@ class TheCircleCard extends HTMLElement {
     if (this._animFrame) cancelAnimationFrame(this._animFrame);
   }
 
+  // ── Demonstrations ─────────────────────────────────────────────────
+
+  /// <img> with the looping drawing of a primitive, still if the device asks so.
+  _demo(type) {
+    const live = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    this._images[type] ||= `data:image/svg+xml,${encodeURIComponent(demoSvg(type, live))}`;
+    return `<img class="demo" alt="" src="${this._images[type]}"/>`;
+  }
+
   // ── Profile Bar ────────────────────────────────────────────────────
 
-  _renderProfileBar(profiles) {
-    if (this._error) return `<div class="section">Cannot read the profiles: ${esc(this._error)}</div>`;
-    if (!profiles) return '<div class="section">Loading profiles...</div>';
+  _renderProfileBar() {
+    const profiles = this._profiles;
+    if (this._error) return `<div class="error">${this._t('read_error')}: ${esc(this._error)}</div>`;
+    if (!profiles) return `<div class="section">${this._t('loading')}</div>`;
     const active = profiles.active || 0;
     let html = '<div class="profile-bar">';
     for (let i = 0; i < profiles.count; i++) {
-      const p = profiles.profiles[i];
-      const name = p ? p.n : `P${i+1}`;
-      const isActive = i === active;
-      const isSel = i === this._selProfile;
-      html += `<button class="profile-btn ${isSel ? 'selected' : ''} ${isActive ? 'active' : ''}"
-                data-profile="${i}" title="${esc(name)}">
-                ${esc(name.substring(0,8))}${isActive ? ' ●' : ''}
-              </button>`;
+      const name = profiles.profiles[i]?.n || `P${i + 1}`;
+      html += `<button class="profile-btn ${i === this._selProfile ? 'selected' : ''} ${i === active ? 'active' : ''}"
+                data-profile="${i}" title="${esc(name)}">${esc(name)}${i === active ? ' ●' : ''}</button>`;
     }
     html += '</div>';
     // Rename input for selected profile
-    const selName = profiles.profiles[this._selProfile]?.n || '';
     html += `<div class="rename-row">
-      <input type="text" id="profile-name" value="${esc(selName)}" maxlength="15" placeholder="Profile name"/>
-      <button id="btn-rename" class="btn-sm">Rename</button>
-      <button id="btn-activate" class="btn-sm btn-accent">${this._selProfile === active ? 'Active ✓' : 'Activate'}</button>
+      <input type="text" id="profile-name" value="${esc(profiles.profiles[this._selProfile]?.n)}" maxlength="15"
+             aria-label="${this._t('profile_name')}" placeholder="${this._t('profile_name')}"/>
+      <button class="btn-sm" data-act="rename">${this._t('rename')}</button>
+      <button class="btn-sm btn-accent" data-act="activate">${
+        this._selProfile === active ? `${this._t('active')} ✓` : this._t('activate')}</button>
     </div>`;
     return html;
   }
@@ -499,356 +1116,300 @@ class TheCircleCard extends HTMLElement {
       html += `<button class="strip-tab ${s === this._selStrip ? 'selected' : ''}"
                 data-strip="${s}">${STRIP_NAMES[s]}</button>`;
     }
-    html += '</div>';
-    return html;
+    return html + '</div>';
   }
 
-  // ── Visual Layers ──────────────────────────────────────────────────
+  // ── Layers ─────────────────────────────────────────────────────────
 
-  _renderLayers(cfg) {
-    let html = '<div class="section-title">Visual Layers</div><div class="layers">';
-    for (let l = 0; l < 6; l++) {
-      const layerData = this._findLayer(cfg, this._selStrip, l);
-      const typeName = layerData ? PRIM_TYPES[layerData.t] || '?' : 'Empty';
-      const isSel = l === this._selLayer;
-      const color = layerData && layerData.c ? `rgb(${layerData.c[0].join(',')})` : '#444';
-      html += `<div class="layer-row ${isSel ? 'selected' : ''}" data-layer="${l}">
-        <span class="layer-dot" style="background:${color}"></span>
-        <span class="layer-idx">${l+1}</span>
-        <span class="layer-type">${typeName}</span>
-        ${layerData && layerData.eid ? `<span class="layer-entity">${esc(layerData.eid.split('.').pop())}</span>` : ''}
-      </div>`;
+  _findLayer(strip, layer) {
+    return this._profileCfg?.s?.find((x) => x.i === strip)?.l?.find((x) => x.i === layer) || null;
+  }
+
+  _findControl(slot) {
+    return this._profileCfg?.cl?.find((x) => x.i === slot) || null;
+  }
+
+  _row(attribute, index, label, type, layer, selected) {
+    const {key, colors, zones} = PRIMITIVES[type] || PRIMITIVES[0];
+    const c = colors && layer ? `rgb(${layer.c[0].join(',')})`
+      : layer && zones === 'always' ? 'linear-gradient(90deg,#0c0,#fc0,#f33)'
+      : layer && key === 'rainbow' ? 'linear-gradient(90deg,#f33,#fc0,#0c0,#39f)' : '#444';
+    return `<button class="layer-row ${selected ? 'selected' : ''}" ${attribute}="${index}">
+      <span class="layer-dot" style="background:${c}"></span>
+      <span class="layer-idx">${label}</span>
+      <span class="layer-type">${this._t(key)}</span>
+      ${layer?.eid ? `<span class="layer-entity">${esc(layer.eid.split('.').pop())}</span>` : ''}
+    </button>`;
+  }
+
+  _renderLayers() {
+    // Components before v3.0 do not tell the number: they have 6
+    const count = this._profiles?.layers || 6;
+    let html = `<div class="section-title">${this._t('layers')}</div>
+      <div class="hint">${this._t('layers_hint')}</div><div class="layers">`;
+    for (let l = 0; l < count; l++) {
+      const layer = this._findLayer(this._selStrip, l);
+      const selected = l === this._selLayer;
+      html += this._row('data-layer', l, l + 1, layer?.t || 0, layer, selected);
+      if (selected) html += this._renderLayerEditor();
     }
-    html += '</div>';
-    // Layer editor
-    if (this._selLayer >= 0) {
-      html += this._renderLayerEditor();
-    }
-    return html;
+    return html + '</div>';
   }
 
-  _findLayer(cfg, strip, layer) {
-    if (!cfg || !cfg.s) return null;
-    const s = cfg.s.find(x => x.i === strip);
-    if (!s || !s.l) return null;
-    return s.l.find(x => x.i === layer) || null;
+  _renderControlLayers() {
+    let html = `<div class="section-title">${this._t('rules')}</div><div class="layers">`;
+    CONTROL_TYPES.forEach((type, c) => {
+      const saved = this._findControl(c);
+      const selected = c === this._selCtrl;
+      html += this._row('data-ctrl', c, saved ? '✓' : '', type, null, selected);
+      if (selected) html += this._renderCtrlEditor();
+    });
+    return html + '</div>';
   }
 
-  // ── Layer Editor ───────────────────────────────────────────────────
+  // ── Editor ─────────────────────────────────────────────────────────
+
+  /**
+   * Fill the editor with a saved layer, or with the defaults of a new type.
+   * The draft has the form of a layer in the profile JSON.
+   */
+  _openDraft(saved, type) {
+    const keep = saved?.t === type ? saved : null;
+    const defaults = [0, 0, 0, 0];
+    for (const param of PRIMITIVES[type]?.params || []) defaults[Number(param.k[1])] = param.d;
+    this._draft = {
+      t: type,
+      p: keep ? keep.p.slice(0, 4) : defaults,
+      c: DEFAULT_COLORS.map((c, i) => [...(keep?.c?.[i] || saved?.c?.[i] || c)]),
+      int: saved?.int ?? 255,
+      eid: saved?.eid || '',
+      vn: saved?.vn ?? 0,
+      vx: saved?.vx ?? 100,
+      th: {on: 0, ...structuredClone(DEFAULT_ZONES), ...structuredClone(saved?.th || {})},
+    };
+    if (PRIMITIVES[type]?.zones === 'always') this._draft.th.on = 1;
+  }
+
+  _renderHead(type, chooser) {
+    const {key} = PRIMITIVES[type];
+    return `<div class="head">${this._demo(type)}
+      <div><div class="editor-title">${this._t(key)}</div><div class="hint">${this._t(`${key}_d`)}</div>
+      ${chooser ? `<button class="btn-sm" data-act="choose">${this._t('change')}</button>` : ''}</div></div>`;
+  }
+
+  _renderParams(type) {
+    return PRIMITIVES[type].params.map((param) => {
+      const value = this._draft.p[Number(param.k[1])];
+      const name = this._t(param.n);
+      if (param.opts) {
+        return `<div class="editor-row"><label>${name}</label><select data-set="${param.k}" aria-label="${name}">${
+          param.opts.map((o, i) => `<option value="${i}" ${i === Math.trunc(value) ? 'selected' : ''}>${this._t(o)}</option>`).join('')
+        }</select></div>`;
+      }
+      return this._slider(name, param.k, value, param);
+    }).join('');
+  }
+
+  // A saved value outside the usual range widens the slider instead of changing
+  _slider(name, set, value, {min, max, step}) {
+    const shown = Number(Number(value).toFixed(2));
+    return `<div class="editor-row"><label>${name}</label>
+      <input type="range" min="${Math.min(min, shown)}" max="${Math.max(max, shown)}" step="${step}" value="${shown}"
+             data-set="${set}" aria-label="${name}"/>
+      <span class="param-val">${shown}</span></div>`;
+  }
+
+  _entityField() {
+    const entities = Object.keys(this._hass?.states || {}).sort()
+      .map((id) => `<option value="${esc(id)}"></option>`).join('');
+    return `<div class="editor-row"><label>${this._t('entity')}</label>
+      <input type="text" list="entities" data-set="eid" value="${esc(this._draft.eid)}" placeholder="sensor.xxx"
+             aria-label="${this._t('entity')}"/><datalist id="entities">${entities}</datalist></div>`;
+  }
+
+  _number(set, value, label) {
+    return `<input type="number" step="any" data-set="${set}" value="${esc(value)}" aria-label="${label}"/>`;
+  }
+
+  _colorInput(set, c, label) {
+    return `<input type="color" data-set="${set}" value="${hex(c)}" aria-label="${label}"/>`;
+  }
 
   _renderLayerEditor() {
-    const layerData = this._findLayer(this._profileCfg, this._selStrip, this._selLayer);
-    const currentType = this._editData.type ?? (layerData ? layerData.t : 0);
-    const params = layerData ? layerData.p || [0,0,0,0,0,0,0,0] : [0,0,0,0,0,0,0,0];
-    const colors = layerData ? layerData.c || [[255,255,255],[0,0,0],[0,0,0],[0,0,0]] : [[255,255,255],[0,0,0],[0,0,0],[0,0,0]];
-    const intensity = layerData ? (layerData.int ?? 255) : 255;
-    const entityId = layerData ? (layerData.eid || '') : '';
-    const vmin = layerData ? (layerData.vn ?? 0) : 0;
-    const vmax = layerData ? (layerData.vx ?? 100) : 100;
+    const {t: type, th} = this._draft;
+    const {colors, entity, zones} = PRIMITIVES[type];
+    if (this._choosing || !type) return this._renderGallery();
 
-    let html = `<div class="editor">
-      <div class="editor-title">Layer ${this._selLayer + 1} – ${STRIP_NAMES[this._selStrip]}</div>
-      <div class="editor-row">
-        <label>Type</label>
-        <select id="prim-type">
-          ${PRIM_TYPES.slice(0,14).map((n,i) => `<option value="${i}" ${i===currentType?'selected':''}>${n}</option>`).join('')}
-        </select>
-      </div>`;
-
-    // Type-specific params
-    const pdef = PRIM_PARAMS[currentType] || [];
-    for (const pd of pdef) {
-      const idx = parseInt(pd.k[1]);
-      const val = this._editData[pd.k] ?? params[idx] ?? 0;
-      html += `<div class="editor-row">
-        <label>${pd.n}</label>
-        <input type="range" min="${pd.min}" max="${pd.max}" step="${pd.step}" value="${val}"
-               class="param-slider" data-key="${pd.k}"/>
-        <span class="param-val">${val}</span>
-      </div>`;
+    let html = `<div class="editor">${this._renderHead(type, true)}${this._renderParams(type)}`;
+    if (colors) {
+      // A trail in one colour does not use the second one
+      const used = type === 3 && !this._draft.p[2] ? 1 : colors;
+      html += `<div class="editor-row"><label>${this._t('color')}</label>${
+        this._draft.c.slice(0, used).map((c, i) => this._colorInput(`c${i}`, c, `${this._t('color')} ${i + 1}`)).join('')}</div>`;
     }
-
-    // Color
-    const c0 = colors[0] || [255,255,255];
-    html += `<div class="editor-row">
-        <label>Color</label>
-        <input type="color" id="color-pick" value="${this._rgbToHex(c0)}"/>
-        <label>Int</label>
-        <input type="range" id="intensity" min="0" max="255" step="1" value="${this._editData.int ?? intensity}"/>
-        <span class="param-val">${this._editData.int ?? intensity}</span>
-      </div>`;
-
-    // Entity binding
-    html += `<div class="editor-row">
-        <label>Entity</label>
-        <input type="text" id="entity-id" value="${esc(this._editData.eid ?? entityId)}" placeholder="sensor.xxx"/>
-      </div>
-      <div class="editor-row">
-        <label>Min</label>
-        <input type="number" id="val-min" value="${this._editData.vmin ?? vmin}" step="0.1" style="width:60px"/>
-        <label>Max</label>
-        <input type="number" id="val-max" value="${this._editData.vmax ?? vmax}" step="0.1" style="width:60px"/>
-      </div>`;
-
-    // Apply / Clear buttons
-    html += `<div class="editor-actions">
-        <button id="btn-apply" class="btn-accent">Apply</button>
-        <button id="btn-clear" class="btn-danger">Clear</button>
-      </div>
-    </div>`;
-    return html;
+    html += this._slider(this._t('brightness'), 'int', this._draft.int, {min: 0, max: 255, step: 1});
+    if (entity) {
+      html += this._entityField() + `<div class="editor-row"><label>${this._t('from')}</label>
+        ${this._number('vn', this._draft.vn, this._t('from'))}<span class="hint">${this._t('to')}</span>
+        ${this._number('vx', this._draft.vx, this._t('to'))}</div>`;
+    }
+    if (zones) {
+      if (zones !== 'always') {
+        html += `<div class="editor-row"><label><input type="checkbox" data-set="zones" ${th.on ? 'checked' : ''}/>
+          ${this._t('zones')}</label></div>`;
+      }
+      if (th.on) {
+        html += `<div class="editor-row">${this._colorInput('z0', th.c[0], this._t('below'))}
+            <span class="hint">${this._t('below')}</span>${this._number('t1', th.t1, this._t('below'))}</div>
+          <div class="editor-row">${this._colorInput('z1', th.c[1], this._t('below'))}
+            <span class="hint">${this._t('below')}</span>${this._number('t2', th.t2, this._t('below'))}</div>
+          <div class="editor-row">${this._colorInput('z2', th.c[2], this._t('above'))}
+            <span class="hint">${this._t('above')}</span></div>`;
+      }
+    }
+    return html + `<div class="editor-actions">
+        <button class="btn-accent" data-act="apply">${this._t('apply')}</button>
+        <button class="btn-danger" data-act="clear">${this._t('clear')}</button>
+      </div></div>`;
   }
 
-  // ── Control Layers ─────────────────────────────────────────────────
-
-  _renderControlLayers(cfg) {
-    let html = '<div class="section-title">Control Layers</div><div class="layers">';
-    for (let c = 0; c < 4; c++) {
-      const isSel = c === this._selCtrl;
-      const saved = this._findControl(cfg, c);
-      html += `<div class="layer-row ctrl ${isSel ? 'selected' : ''}" data-ctrl="${c}">
-        <span class="layer-dot" style="background:${c===0?'#ffaa00':c===1?'#ffee33':c===2?'#33ccff':'#33ff33'}"></span>
-        <span class="layer-idx">C${c+1}</span>
-        <span class="layer-type">${CTRL_NAMES[c]}${saved ? ' ✓' : ''}</span>
-        ${saved?.eid ? `<span class="layer-entity">${esc(saved.eid.split('.').pop())}</span>` : ''}
-      </div>`;
-    }
-    html += '</div>';
-    if (this._selCtrl >= 0) {
-      html += this._renderCtrlEditor();
-    }
-    return html;
-  }
-
-  _findControl(cfg, slot) {
-    return cfg?.cl?.find((x) => x.i === slot) || null;
+  /// All the visual primitives, each with its animation.
+  _renderGallery() {
+    return `<div class="editor"><div class="editor-title">${this._t('choose')}</div><div class="gallery">${
+      VISUAL_TYPES.map((t) => `<button class="tile ${t === this._draft.t ? 'selected' : ''}" data-type="${t}"
+        title="${esc(this._t(`${PRIMITIVES[t].key}_d`))}">${this._demo(t)}<span>${this._t(PRIMITIVES[t].key)}</span></button>`).join('')
+    }</div><div class="editor-actions"><button class="btn-sm" data-act="cancel">${this._t('cancel')}</button></div></div>`;
   }
 
   _renderCtrlEditor() {
-    const ci = this._selCtrl;
-    const saved = this._findControl(this._profileCfg, ci);
-    const type = CTRL_TYPES[ci];
-    const pdef = PRIM_PARAMS[type] || [];
-
-    let html = `<div class="editor">
-      <div class="editor-title">${CTRL_NAMES[ci]}</div>`;
-
-    for (const pd of pdef) {
-      const val = this._editData[pd.k] ?? saved?.p?.[parseInt(pd.k[1])] ?? pd.min;
-      html += `<div class="editor-row">
-        <label>${pd.n}</label>
-        <input type="range" min="${pd.min}" max="${pd.max}" step="${pd.step}" value="${val}"
-               class="param-slider" data-key="${pd.k}"/>
-        <span class="param-val">${val}</span>
-      </div>`;
-    }
-
-    // Entity binding (for buzzer and ha_presence_gate)
-    if (type === 14 || type === 17) {
-      html += `<div class="editor-row">
-        <label>Entity</label>
-        <input type="text" id="ctrl-entity-id" value="${esc(this._editData.eid ?? saved?.eid)}" placeholder="binary_sensor.xxx"/>
-      </div>`;
-    }
-
-    html += `<div class="editor-actions">
-        <button id="btn-ctrl-apply" class="btn-accent">Apply</button>
-        <button id="btn-ctrl-clear" class="btn-danger">Clear</button>
-      </div>
-    </div>`;
-    return html;
-  }
-
-  // ── Action Bar ─────────────────────────────────────────────────────
-
-  _renderActions() {
-    return `<div class="actions">
-      <button id="btn-save" class="btn-accent">💾 Save to Flash</button>
-      <button id="btn-reload" class="btn-sm">↻ Reload</button>
-    </div>`;
+    const type = CONTROL_TYPES[this._selCtrl];
+    return `<div class="editor">${this._renderHead(type, false)}${this._renderParams(type)}
+      ${PRIMITIVES[type].entity ? this._entityField() : ''}
+      <div class="editor-actions">
+        <button class="btn-accent" data-act="apply-ctrl">${this._t('apply')}</button>
+        <button class="btn-danger" data-act="clear-ctrl">${this._t('clear')}</button>
+      </div></div>`;
   }
 
   // ── Event handlers ─────────────────────────────────────────────────
 
   _attachEvents(root) {
-    // Profile buttons
-    root.querySelectorAll('.profile-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        this._selProfile = parseInt(btn.dataset.profile);
-        this._selLayer = -1;
-        this._selCtrl = -1;
-        this._editData = {};
-        this._profileCfg = null;  // do not show the previous profile meanwhile
-        this._requestProfileConfig();
-        this._render();
-      });
+    const onClick = (selector, handler) => root.querySelectorAll(selector).forEach((el) =>
+      el.addEventListener('click', () => handler(el)));
+
+    onClick('[data-profile]', (el) => {
+      this._selProfile = Number(el.dataset.profile);
+      this._closeEditor();
+      this._profileCfg = null;  // do not show the previous profile meanwhile
+      this._scheduleFetch(0);
+      this._render();
     });
-
-    // Strip tabs
-    root.querySelectorAll('.strip-tab').forEach(tab => {
-      tab.addEventListener('click', () => {
-        this._selStrip = parseInt(tab.dataset.strip);
-        this._selLayer = -1;
-        this._editData = {};
-        this._render();
-      });
+    onClick('[data-strip]', (el) => {
+      this._selStrip = Number(el.dataset.strip);
+      this._closeEditor();
+      this._render();
     });
-
-    // Layer rows
-    root.querySelectorAll('.layer-row:not(.ctrl)').forEach(row => {
-      row.addEventListener('click', () => {
-        this._selLayer = parseInt(row.dataset.layer);
-        this._selCtrl = -1;
-        this._editData = {};
-        this._render();
-      });
+    onClick('[data-layer]', (el) => {
+      const layer = Number(el.dataset.layer);
+      const wasOpen = layer === this._selLayer;
+      this._closeEditor();
+      if (!wasOpen) {
+        const saved = this._findLayer(this._selStrip, layer);
+        this._selLayer = layer;
+        this._openDraft(saved, saved?.t || 0);
+      }
+      this._render();
     });
-
-    // Control layer rows
-    root.querySelectorAll('.layer-row.ctrl').forEach(row => {
-      row.addEventListener('click', () => {
-        this._selCtrl = parseInt(row.dataset.ctrl);
-        this._selLayer = -1;
-        this._editData = {};
-        this._render();
-      });
+    onClick('[data-ctrl]', (el) => {
+      const slot = Number(el.dataset.ctrl);
+      const wasOpen = slot === this._selCtrl;
+      this._closeEditor();
+      if (!wasOpen) {
+        this._selCtrl = slot;
+        this._openDraft(this._findControl(slot), CONTROL_TYPES[slot]);
+      }
+      this._render();
     });
-
-    // Param sliders
-    root.querySelectorAll('.param-slider').forEach(slider => {
-      slider.addEventListener('input', () => {
-        this._editData[slider.dataset.key] = parseFloat(slider.value);
-        slider.nextElementSibling.textContent = slider.value;
-      });
+    onClick('[data-type]', (el) => {
+      this._choosing = false;
+      this._openDraft(this._findLayer(this._selStrip, this._selLayer), Number(el.dataset.type));
+      this._render();
     });
+    onClick('[data-act]', (el) => this._act(el.dataset.act));
 
-    // Intensity slider
-    const intSlider = root.getElementById('intensity');
-    if (intSlider) {
-      intSlider.addEventListener('input', () => {
-        this._editData.int = parseInt(intSlider.value);
-        intSlider.nextElementSibling.textContent = intSlider.value;
-      });
-    }
+    root.querySelectorAll('[data-set]').forEach((el) =>
+      el.addEventListener(el.type === 'range' ? 'input' : 'change', () => this._set(el)));
+  }
 
-    // Type select
-    const typeSelect = root.getElementById('prim-type');
-    if (typeSelect) {
-      typeSelect.addEventListener('change', () => {
-        this._editData.type = parseInt(typeSelect.value);
+  _closeEditor() {
+    this._selLayer = -1;
+    this._selCtrl = -1;
+    this._draft = null;
+    this._choosing = false;
+  }
+
+  /// A field of the editor changed: keep it in the draft.
+  _set(el) {
+    const d = this._draft, set = el.dataset.set;
+    const number = Number(el.value) || 0;
+    if (/^p\d$/.test(set)) d.p[Number(set[1])] = number;
+    else if (/^c\d$/.test(set)) d.c[Number(set[1])] = this._hexToRgb(el.value);
+    else if (/^z\d$/.test(set)) d.th.c[Number(set[1])] = this._hexToRgb(el.value);
+    else if (set === 't1' || set === 't2') d.th[set] = number;
+    else if (set === 'zones') d.th.on = el.checked ? 1 : 0;
+    else if (set === 'eid') d.eid = el.value.trim();
+    else d[set] = number;  // int, vn, vx
+    if (el.type === 'range') el.nextElementSibling.textContent = el.value;
+    // These two show or hide other fields
+    if (set === 'zones' || (d.t === 3 && set === 'p2')) this._render();
+  }
+
+  async _act(action) {
+    const at = {profile: this._selProfile, strip: this._selStrip, layer: this._selLayer};
+    switch (action) {
+      case 'choose': this._choosing = true; return this._render();
+      case 'cancel':
+        this._choosing = false;
+        if (!this._draft.t) this._closeEditor();
+        return this._render();
+      case 'apply': return this._applyLayer(at);
+      case 'clear': this._closeEditor(); this._render(); return this._callService('clear_layer', at);
+      case 'apply-ctrl': return this._callService('configure_control_layer', {
+        profile: at.profile, slot: this._selCtrl, type: this._draft.t,
+        param0: this._draft.p[0], entity_id: this._draft.eid});
+      case 'clear-ctrl': {
+        const slot = this._selCtrl;
+        this._closeEditor();
         this._render();
-      });
-    }
-
-    // Apply layer
-    const btnApply = root.getElementById('btn-apply');
-    if (btnApply) {
-      btnApply.addEventListener('click', () => this._applyLayer());
-    }
-
-    // Clear layer
-    const btnClear = root.getElementById('btn-clear');
-    if (btnClear) {
-      btnClear.addEventListener('click', () => {
-        this._callService('clear_layer', {
-          profile: this._selProfile,
-          strip: this._selStrip,
-          layer: this._selLayer,
-        });
-      });
-    }
-
-    // Apply control layer
-    const btnCtrlApply = root.getElementById('btn-ctrl-apply');
-    if (btnCtrlApply) {
-      btnCtrlApply.addEventListener('click', () => this._applyCtrlLayer());
-    }
-
-    // Clear control layer
-    const btnCtrlClear = root.getElementById('btn-ctrl-clear');
-    if (btnCtrlClear) {
-      btnCtrlClear.addEventListener('click', () => {
-        this._callService('clear_control_layer', {
-          profile: this._selProfile,
-          slot: this._selCtrl,
-        });
-      });
-    }
-
-    // Rename
-    const btnRename = root.getElementById('btn-rename');
-    if (btnRename) {
-      btnRename.addEventListener('click', () => {
-        const name = root.getElementById('profile-name').value;
-        this._callService('rename_profile', {profile: this._selProfile, name});
-      });
-    }
-
-    // Activate
-    const btnActivate = root.getElementById('btn-activate');
-    if (btnActivate) {
-      btnActivate.addEventListener('click', () => {
-        this._callService('set_profile', {profile_index: this._selProfile});
-      });
-    }
-
-    // Save
-    const btnSave = root.getElementById('btn-save');
-    if (btnSave) {
-      btnSave.addEventListener('click', () => {
-        this._callService('save_profiles', {});
-      });
-    }
-
-    // Reload
-    const btnReload = root.getElementById('btn-reload');
-    if (btnReload) {
-      btnReload.addEventListener('click', () => {
-        this._requestProfileConfig();
-      });
+        return this._callService('clear_control_layer', {profile: at.profile, slot});
+      }
+      case 'rename': return this._callService('rename_profile',
+        {profile: at.profile, name: this.shadowRoot.getElementById('profile-name').value});
+      case 'activate': return this._callService('set_profile', {profile_index: at.profile});
+      case 'save': return this._callService('save_profiles', {});
+      case 'reload': return this._scheduleFetch(0);
     }
   }
 
-  // ── Apply service calls ────────────────────────────────────────────
-
-  async _applyLayer() {
-    const root = this.shadowRoot;
-    const at = {profile: this._selProfile, strip: this._selStrip, layer: this._selLayer};
-    // Whatever was not touched in the editor keeps its saved value
-    const saved = this._findLayer(this._profileCfg, at.strip, at.layer);
-    const type = this._editData.type ?? saved?.t ?? 0;
-    const param = (i) => this._editData[`p${i}`] ?? saved?.p?.[i] ?? 0;
-    const [r, g, b] = this._hexToRgb(root.getElementById('color-pick')?.value || '#ffffff');
-
-    await this._callService('configure_layer', {
-      ...at,
-      type: type,
-      color_r: r,
-      color_g: g,
-      color_b: b,
-      param0: param(0),
-      param1: param(1),
-      param2: param(2),
-      param3: param(3),
-      entity_id: root.getElementById('entity-id')?.value || '',
-      value_min: parseFloat(root.getElementById('val-min')?.value || '0'),
-      value_max: parseFloat(root.getElementById('val-max')?.value || '100'),
-      intensity: this._editData.int ?? saved?.int ?? 255,
+  async _applyLayer(at) {
+    const d = structuredClone(this._draft);
+    const {colors, entity} = PRIMITIVES[d.t];
+    const done = await this._callService('configure_layer', {
+      ...at, type: d.t,
+      color_r: d.c[0][0], color_g: d.c[0][1], color_b: d.c[0][2],
+      param0: d.p[0], param1: d.p[1], param2: d.p[2], param3: d.p[3],
+      entity_id: entity ? d.eid : '', value_min: d.vn, value_max: d.vx, intensity: d.int,
     });
-
-    // configure_layer creates the layer from scratch: put back the other colours
-    // and the threshold, which this editor does not show.
-    if (!saved || type === 0) return;
-    for (let i = 1; i < (saved.c?.length || 0); i++) {
-      const [cr, cg, cb] = saved.c[i];
-      if (cr || cg || cb) {
-        await this._callService('set_layer_color', {...at, color_index: i, r: cr, g: cg, b: cb});
-      }
+    if (!done) return;
+    // configure_layer creates the layer from scratch, with one colour and no thresholds
+    for (let i = 1; i < colors; i++) {
+      const [r, g, b] = d.c[i];
+      if (!await this._callService('set_layer_color', {...at, color_index: i, r, g, b})) return;
     }
-    if (saved.th?.on) {
-      const [c0, c1, c2] = saved.th.c;
+    if (d.th.on) {
+      const [c0, c1, c2] = d.th.c;
       await this._callService('set_threshold', {
-        ...at, enabled: 1, threshold1: saved.th.t1, threshold2: saved.th.t2,
+        ...at, enabled: 1, threshold1: d.th.t1, threshold2: d.th.t2,
         r0: c0[0], g0: c0[1], b0: c0[2],
         r1: c1[0], g1: c1[1], b1: c1[2],
         r2: c2[0], g2: c2[1], b2: c2[2],
@@ -856,28 +1417,9 @@ class TheCircleCard extends HTMLElement {
     }
   }
 
-  _applyCtrlLayer() {
-    const root = this.shadowRoot;
-    const type = CTRL_TYPES[this._selCtrl];
-    const entityId = root.getElementById('ctrl-entity-id')?.value || '';
-
-    this._callService('configure_control_layer', {
-      profile: this._selProfile,
-      slot: this._selCtrl,
-      type: type,
-      param0: this._editData.p0 ?? this._findControl(this._profileCfg, this._selCtrl)?.p?.[0] ?? 0,
-      entity_id: entityId,
-    });
-  }
-
-  // ── Color helpers ──────────────────────────────────────────────────
-
-  _rgbToHex(c) {
-    return '#' + [c[0],c[1],c[2]].map(v => v.toString(16).padStart(2,'0')).join('');
-  }
-  _hexToRgb(hex) {
-    const m = hex.match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
-    return m ? [parseInt(m[1],16), parseInt(m[2],16), parseInt(m[3],16)] : [255,255,255];
+  _hexToRgb(value) {
+    const m = value.match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+    return m ? m.slice(1).map((x) => parseInt(x, 16)) : [255, 255, 255];
   }
 
   // ── Styles ─────────────────────────────────────────────────────────
@@ -887,7 +1429,7 @@ class TheCircleCard extends HTMLElement {
       :host { display: block; }
       ha-card { padding: 16px; }
       .preview { text-align: center; margin-bottom: 12px; }
-      .preview svg { width: 200px; height: 200px; background: #0a0a1a; border-radius: 50%; }
+      .preview canvas { width: 200px; height: 200px; background: #0a0a1a; border-radius: 50%; }
       .profile-bar { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
       .profile-btn {
         padding: 4px 8px; border: 1px solid #444; border-radius: 4px;
@@ -907,30 +1449,46 @@ class TheCircleCard extends HTMLElement {
       .section-title { font-size: 12px; color: #888; margin: 10px 0 4px; text-transform: uppercase; letter-spacing: 1px; }
       .layers { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
       .layer-row {
-        display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+        display: flex; align-items: center; gap: 8px; padding: 6px 8px; width: 100%;
+        font: inherit; text-align: left;
         background: #1a1a2e; border-radius: 4px; cursor: pointer; border: 1px solid transparent;
       }
       .layer-row:hover { background: #222244; }
       .layer-row.selected { border-color: var(--primary-color, #03a9f4); background: #162040; }
       .layer-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
-      .layer-idx { font-size: 11px; color: #666; width: 20px; }
+      .layer-idx { font-size: 11px; color: #999; width: 20px; }
       .layer-type { font-size: 12px; color: #ccc; flex: 1; }
-      .layer-entity { font-size: 10px; color: #666; }
+      .layer-entity { font-size: 11px; color: #999; }
       .editor {
         background: #12122a; border: 1px solid #333; border-radius: 6px;
         padding: 10px; margin-bottom: 8px;
       }
-      .editor-title { font-size: 13px; color: #aaa; margin-bottom: 8px; font-weight: 500; }
+      .editor-title { font-size: 14px; color: #ddd; margin-bottom: 4px; font-weight: 500; }
+      .hint { font-size: 12px; color: #999; }
+      .section-title + .hint { margin-bottom: 6px; }
+      .error { font-size: 12px; color: #ff8a80; margin: 6px 0; overflow-wrap: anywhere; }
+      .head { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
+      .head .demo { width: 96px; height: 96px; flex-shrink: 0; }
+      .head button { margin-top: 6px; }
+      .demo { display: block; border-radius: 8px; }
+      .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+      .tile { padding: 4px; background: #1a1a2e; border: 1px solid #333; border-radius: 8px;
+        color: #ccc; font: inherit; font-size: 12px; }
+      .tile .demo { width: 100%; }
+      .tile span { display: block; padding: 4px 0 2px; overflow-wrap: anywhere; }
+      .tile:hover, .tile.selected { border-color: var(--primary-color, #03a9f4); color: #fff; }
+      button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 1px; }
       .editor-row {
         display: flex; align-items: center; gap: 6px; margin-bottom: 6px;
         flex-wrap: wrap;
       }
-      .editor-row label { font-size: 11px; color: #888; min-width: 50px; }
+      .editor-row label { font-size: 12px; color: #aaa; min-width: 90px; }
       .editor-row select, .editor-row input[type="text"], .editor-row input[type="number"] {
         padding: 3px 6px; background: #1a1a2e; border: 1px solid #444;
         color: #ccc; border-radius: 3px; font-size: 12px;
       }
-      .editor-row select { flex: 1; }
+      .editor-row select, .editor-row input[type="text"] { flex: 1; min-width: 0; }
+      .editor-row input[type="number"] { width: 72px; }
       .editor-row input[type="range"] { flex: 1; min-width: 80px; }
       .editor-row input[type="color"] { width: 36px; height: 24px; border: none; padding: 0; cursor: pointer; }
       .param-val { font-size: 11px; color: #888; min-width: 30px; text-align: right; }
@@ -951,11 +1509,15 @@ class TheCircleCard extends HTMLElement {
 // Registration
 // ═══════════════════════════════════════════════════════════════════════════
 
+// For tools/make-animations.mjs and the tests
+TheCircleCard.drawing = {PRIMITIVES, TEXTS, DEMOS, LedEngine, demoSvg, heroSvg};
+
 customElements.define('the-circle-card', TheCircleCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push({
   type: 'the-circle-card',
   name: 'The Circle',
-  description: 'Visual profile editor for The Circle LED ring component',
+  description: text(document.documentElement?.lang, 'card_description'),
+  documentationURL: 'https://github.com/dvbit/the-circle-card',
 });
