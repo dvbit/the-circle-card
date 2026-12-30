@@ -29,7 +29,17 @@ int main() {
       q->colors[3] = Color(90, 9, 99);
       q->ha_bound = bound;
       // -1 stands for an entity that is not available
-      if (bound) q->on_state(value == -1 ? "unavailable" : std::to_string(value), value, value != -1, now);
+      const bool valid = value != -1;
+      if (bound && type == PRIM_COUNTDOWN && valid) {
+        q->on_state("off", 0, true, now - 150001);
+        q->on_state("on", 1, true, now - 150000);
+      } else if (bound && type == PRIM_SERIES && valid) {
+        std::string list = "[10, 40,,70,x,5";
+        for (int i = 0; i < 60; i++) list += ",50";
+        q->on_state(list + "]", 0, true, now);
+      } else if (bound) {
+        q->on_state(valid ? std::to_string(value) : "unavailable", value, valid, now);
+      }
       profile.set_layer(0, index, q);
     }
     light::AddressableLight light{std::vector<Color>(leds)};

@@ -1,5 +1,5 @@
 // Checks that the card draws what the component draws: 2600 single layers and
-// 1500 stacks with When, Mask, Rotate and Ticks, all random.
+// 2500 stacks with the composition primitives (types 18-25), all random.
 //   git clone https://github.com/dvbit/the-circle
 //   g++ -std=gnu++20 -Ithe-circle/tests/stubs -Ithe-circle/components/the_circle tests/render.cpp -o /tmp/render
 //   node tests/compare.mjs /tmp/render
@@ -31,19 +31,23 @@ const PARAMS = {
   19: () => [upTo(361), upTo(361), pick([0, 1])],
   20: () => [upTo(721) - 360, pick([0, 7, -13])],
   21: () => [1 + upTo(60), upTo(8), upTo(3), upTo(5)],
+  22: () => [2 + upTo(11), upTo(3)],
+  23: () => [upTo(3), 1 + upTo(300), pick([0, 0.1, 0.5]), pick([1, 0.7])],
+  24: () => [600, upTo(361), pick([0, 1])],
+  25: () => [pick([0, 2, 7, 24, 48]), upTo(361)],
 };
 
 function randomLayer(i, t) {
   const p = [...(PARAMS[t]?.() || []), 0, 0, 0, 0].slice(0, 4).map((x) => +x.toFixed(3));
   return {i, t, p, int: pick([255, 100, 0]), bound: pick([0, 1]), hv: pick([0, 100, -1, +(random() * 100).toFixed(2)]),
-    vn: 0, vx: pick([100, 50]), on: t === 13 ? 1 : pick([0, 1])};
+    vn: 0, vx: pick([100, 50]), on: t === 13 || t === 25 ? 1 : pick([0, 1])};
 }
 
 const cases = [];
-for (let k = 0; k < 4100; k++) {
+for (let k = 0; k < 5100; k++) {
   const layers = k < 2600 ? [randomLayer(0, 1 + k % 13)]
     : Array.from({length: 10}, (_, i) => i).filter(() => random() < 0.6)
-      .map((i) => randomLayer(i, random() < 0.5 ? 1 + upTo(13) : 18 + upTo(4)));
+      .map((i) => randomLayer(i, random() < 0.5 ? 1 + upTo(13) : 18 + upTo(8)));
   if (layers.length) cases.push({now: upTo(600000), leds: pick([263, 133]), layers});
 }
 
@@ -57,6 +61,9 @@ cases.forEach(({now, leds, layers}, k) => {
   const board = output[k].trim().split(' ').map((led) => led.split(',').map(Number));
   const card = LedEngine.render(layers.map((l) => {
     const layer = {...l, c: COLORS, eid: l.bound ? 'x' : undefined, valid: l.hv !== -1, th: {on: l.on}};
+    // The same as in render.cpp: started 150 s ago, and this list
+    if (l.t === 24 && l.bound) layer.left = l.hv === -1 ? 0 : 0.75;
+    if (l.t === 25 && l.bound) layer.state = '[10, 40,,70,x,5,' + Array(60).fill(50).join(',') + ']';
     if (l.t === 18) {
       const watch = new WhenWatch();
       if (l.bound) watch.update(layer, l.hv === -1 ? 'unavailable' : String(l.hv), now);

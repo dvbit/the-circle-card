@@ -26,13 +26,15 @@ Un anello ha più livelli e l'ultimo copre gli altri. Combina le primitive per o
 | ![Arcobaleno](images/rainbow.svg)<br>**Arcobaleno**<br>Tutti i colori che girano sull'anello. | ![Lampeggio](images/strobe.svg)<br>**Lampeggio**<br>Tutto l'anello lampeggia. Ideale per gli allarmi. | ![Scintille](images/sparkle.svg)<br>**Scintille**<br>Punti casuali che si accendono e si spengono. | ![Cometa](images/comet.svg)<br>**Cometa**<br>Un punto che gira con una coda che sfuma. |
 | ![Soglie](images/threshold.svg)<br>**Soglie**<br>Il colore dipende dal valore di un'entità: basso, medio o alto. | ![Cicalino](images/buzzer.svg)<br>**Cicalino**<br>Suona quando un'entità si accende. | ![Regola luce](images/lux_gate.svg)<br>**Regola luce**<br>Mostra il profilo solo se la stanza è abbastanza buia. | ![Regola radar](images/mmwave_gate.svg)<br>**Regola radar**<br>Mostra il profilo solo se c'è qualcuno vicino. |
 | ![Regola presenza](images/ha_presence_gate.svg)<br>**Regola presenza**<br>Mostra il profilo solo se un'entità di Home Assistant segnala una presenza. | ![Quando](images/when.svg)<br>**Quando**<br>Mostra i livelli successivi solo se una condizione è vera, o per alcuni secondi. Ideale per un campanello sopra l'orologio. | ![Maschera](images/mask.svg)<br>**Maschera**<br>Lascia un arco dei livelli sotto e spegne il resto. Un'entità può dare la lunghezza. | ![Ruota](images/rotate.svg)<br>**Ruota**<br>Ruota tutti i livelli sotto, di un angolo fisso o di continuo. |
-| ![Tacche](images/ticks.svg)<br>**Tacche**<br>Tacche a distanza uguale, come un quadrante. Se il secondo colore è nero, le tacche grandi usano il primo. |  |  |  |
+| ![Tacche](images/ticks.svg)<br>**Tacche**<br>Tacche a distanza uguale, come un quadrante. Se il secondo colore è nero, le tacche grandi usano il primo. | ![Ripeti](images/repeat.svg)<br>**Ripeti**<br>Ripete i livelli sotto lungo l'anello. Una cometa diventa tre. | ![Onda](images/wave.svg)<br>**Onda**<br>Fa respirare o lampeggiare tutti i livelli sotto, o ne lega la luminosità a un'entità. | ![Conto alla rovescia](images/countdown.svg)<br>**Conto alla rovescia**<br>Un anello che si svuota in un tempo dato. L'entità lo avvia quando si accende e lo annulla quando si spegne. |
+| ![Serie](images/series.svg)<br>**Serie**<br>Settori colorati da un elenco di numeri in un'entità, come i prezzi dell'energia della giornata. |  |  |  |
 
 ## Requisiti
 
 - Componente The Circle **2.1 o successivo**, con il sensore testuale `profiles_list` e le azioni `get_profiles` e `get_profile` (vedi "Esportazione JSON" nel suo README).
 - Componente The Circle **3.0 o successivo** per avere 10 livelli per anello. Con uno precedente la card ne mostra 6.
 - Componente The Circle **3.1 o successivo** per Quando, Maschera, Ruota e Tacche. Con uno precedente la card non le propone.
+- Componente The Circle **3.2 o successivo** per Ripeti, Onda, Conto alla rovescia e Serie.
 
 ## Installazione
 
@@ -76,6 +78,9 @@ device: the_circle
 | Orologio a ombre | Punto legato all'angolo delle ore, Punto legato all'angolo dei minuti, Ruota di 180° |
 | Campanello sopra l'orologio | Tacche, i punti dell'orologio, Quando legato al campanello (ogni cambiamento, 10 secondi, 1 livello), Lampeggio |
 | Avanzamento del forno arcobaleno | Arcobaleno, Maschera legata all'avanzamento (da 0 a 100) |
+| Tre comete che si inseguono | Cometa, Ripeti con 3 copie |
+| Timer da cucina | Tacche, Conto alla rovescia legato a un helper |
+| Prezzi dell'energia della giornata | Serie legata a un sensore con 24 valori, Punto legato all'ora (da 0 a 24) |
 | Suono del campanello | Un disegno qualsiasi, più la regola Cicalino legata al sensore del campanello |
 
 Per fare il primo:
@@ -88,7 +93,7 @@ Per fare il primo:
 
 Se un'entità appena collegata resta a 0, ricarica l'integrazione ESPHome del dispositivo.
 
-Nell'anteprima Quando mostra i suoi livelli come sulla scheda, e sempre mentre modifichi lui o uno di loro. Un avviso iniziato prima di aprire la card non si vede.
+Nell'anteprima Quando mostra i suoi livelli come sulla scheda, e sempre mentre modifichi lui o uno di loro. Un avviso iniziato prima di aprire la card non si vede. Il conto alla rovescia usa il momento in cui Home Assistant ha visto accendersi l'entità; mentre lo modifichi e non è in corso, l'anteprima lo mostra in parte vuoto.
 
 ## Sviluppo
 

@@ -26,13 +26,15 @@ A ring has several layers and the last one covers the others. Combine primitives
 | ![Rainbow](images/rainbow.svg)<br>**Rainbow**<br>All the colours, turning around the ring. | ![Strobe](images/strobe.svg)<br>**Strobe**<br>The whole ring flashes. Good for alarms. | ![Sparkle](images/sparkle.svg)<br>**Sparkle**<br>Random points that light up and go out. | ![Comet](images/comet.svg)<br>**Comet**<br>A point that goes round with a fading tail. |
 | ![Threshold](images/threshold.svg)<br>**Threshold**<br>The colour depends on the value of an entity: low, middle or high. | ![Buzzer](images/buzzer.svg)<br>**Buzzer**<br>Plays a sound when an entity turns on. | ![Light rule](images/lux_gate.svg)<br>**Light rule**<br>Shows the profile only when the room is dark enough. | ![Radar rule](images/mmwave_gate.svg)<br>**Radar rule**<br>Shows the profile only when someone is near. |
 | ![Presence rule](images/ha_presence_gate.svg)<br>**Presence rule**<br>Shows the profile only while a Home Assistant entity says someone is there. | ![When](images/when.svg)<br>**When**<br>Shows the next layers only while a condition is true, or for some seconds. Good for a doorbell over the clock. | ![Mask](images/mask.svg)<br>**Mask**<br>Keeps an arc of the layers below and turns off the rest. An entity can set its length. | ![Rotate](images/rotate.svg)<br>**Rotate**<br>Turns all the layers below, by a fixed angle or without stopping. |
-| ![Ticks](images/ticks.svg)<br>**Ticks**<br>Evenly spaced marks, like a clock face. If the second colour is black, larger marks use the first. |  |  |  |
+| ![Ticks](images/ticks.svg)<br>**Ticks**<br>Evenly spaced marks, like a clock face. If the second colour is black, larger marks use the first. | ![Repeat](images/repeat.svg)<br>**Repeat**<br>Repeats the layers below around the ring. One comet becomes three. | ![Wave](images/wave.svg)<br>**Wave**<br>Makes all the layers below breathe, blink or follow the value of an entity. | ![Countdown](images/countdown.svg)<br>**Countdown**<br>A ring that empties over a set time. The entity starts it when it turns on and cancels it when it turns off. |
+| ![Series](images/series.svg)<br>**Series**<br>Sectors coloured from a list of numbers in one entity, such as the energy prices of the day. |  |  |  |
 
 ## Requirements
 
 - The Circle component **2.1 or later**, with the `profiles_list` text sensor and the actions `get_profiles` and `get_profile` (see "JSON Export" in its README).
 - The Circle component **3.0 or later** for 10 layers per ring. With an earlier one the card shows 6.
 - The Circle component **3.1 or later** for When, Mask, Rotate and Ticks. With an earlier one the card does not offer them.
+- The Circle component **3.2 or later** for Repeat, Wave, Countdown and Series.
 
 ## Installation
 
@@ -76,6 +78,9 @@ device: the_circle
 | Finger-shadow clock | Dot bound to the hour angle, Dot bound to the minute angle, Rotate by 180° |
 | Doorbell over the clock | Ticks, the dots of the clock, When bound to the doorbell (any change, 10 seconds, 1 layer), Strobe |
 | Rainbow oven progress | Rainbow, Mask bound to the progress (0 to 100) |
+| Three chasing comets | Comet, Repeat with 3 copies |
+| Kitchen timer | Ticks, Countdown bound to a helper |
+| Energy prices of the day | Series bound to a sensor with 24 values, Dot bound to the hour (0 to 24) |
 | Doorbell sound | Any drawing, plus the Buzzer rule bound to the doorbell sensor |
 
 To make the first one:
@@ -88,7 +93,7 @@ To make the first one:
 
 If a newly bound entity stays at 0, reload the ESPHome integration of the device.
 
-In the preview, When shows its layers as on the board, and always while you edit it or one of them. An alert that started before you opened the card is not shown.
+In the preview, When shows its layers as on the board, and always while you edit it or one of them. An alert that started before you opened the card is not shown. Countdown uses the time at which Home Assistant saw its entity turn on; while you edit it and it is not running, the preview shows it partly empty.
 
 ## Development
 

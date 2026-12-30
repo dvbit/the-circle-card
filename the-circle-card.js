@@ -14,7 +14,7 @@
  *   profiles_entity: sensor.the_circle_profiles_list
  *   device: the_circle   # ESPHome device name for the action prefix
  *
- * Data flow (component v2.1+; When, Mask, Rotate and Ticks need v3.1):
+ * Data flow (component v2.1+; types 18-21 need v3.1, 22-25 v3.2):
  *   profiles_entity only signals that something changed ({"active":1,"rev":12}).
  *   The JSON itself comes from the actions <device>_get_profiles and
  *   <device>_get_profile, because HA rejects states over 255 characters.
@@ -23,7 +23,7 @@
  * Ref: docs/SPEC.md in https://github.com/dvbit/the-circle
  */
 
-const CARD_VERSION = '2.1.0';
+const CARD_VERSION = '2.2.0';
 console.info(`[the-circle-card] version ${CARD_VERSION}`);
 
 // Escape text that goes into the HTML templates (names, entity ids).
@@ -47,6 +47,9 @@ const direction = (k) => ({k, n: 'direction', d: 0, opts: ['clockwise', 'anticlo
  *   params  see above
  *   colors  how many of the 4 colour slots it uses
  *   entity  the value of an entity can drive it; 'state' if it has no minimum and maximum
+ *   usesEntity  if given, the entity is used only when this function of the parameters says so
+ *   zonesText   key of the text of the box that turns on the thresholds, if not 'zones'
+ *   thresholds  starting limits and colours, if not DEFAULT_ZONES
  *   compose it changes other layers and has no brightness of its own
  *   zones   the colour can follow the value (threshold modifier)
  */
@@ -96,12 +99,27 @@ const PRIMITIVES = [
     {k: 'p1', n: 'large_every', min: 0, max: 60, step: 1, d: 3},
     {k: 'p2', n: 'normal_size', min: 0, max: 10, step: 1, d: 0},
     {k: 'p3', n: 'large_size', min: 0, max: 10, step: 1, d: 1}]},
+  // Composition primitives, since v3.2. Ref: docs/SPEC.md, "Release 3.2"
+  {key: 'repeat', compose: true, colors: 0, params: [{k: 'p0', n: 'copies', min: 2, max: 12, step: 1, d: 2},
+    {k: 'p1', n: 'repeat_mode', d: 0, opts: ['whole_drawing', 'first_slice', 'mirrored_slice']}]},
+  {key: 'wave', compose: true, entity: true, usesEntity: (p) => p[0] === 2, colors: 0, params: [
+    {k: 'p0', n: 'wave_mode', d: 0, opts: ['breathe', 'blink', 'follow_entity']},
+    {k: 'p1', n: 'cpm', min: 1, max: 300, step: 1, d: 30, only: (p) => p[0] !== 2},
+    {k: 'p2', n: 'min_bright', min: 0, max: 1, step: 0.05, d: 0.1},
+    {k: 'p3', n: 'max_bright', min: 0, max: 1, step: 0.05, d: 1}]},
+  {key: 'countdown', entity: 'state', zones: true, zonesText: 'zones_left', colors: 1,
+   thresholds: {t1: 20, t2: 50, c: [[255, 0, 0], [255, 255, 0], [0, 255, 0]]}, params: [
+     {k: 'p0', n: 'duration', field: true, step: 'any', min: 1, max: 86400, d: 60},
+     angle('p1', 'start', 0), direction('p2')]},
+  {key: 'series', entity: 'state', zones: 'always', colors: 0, params: [
+    {k: 'p0', n: 'sectors', min: 0, max: 48, step: 1, d: 0}, angle('p1', 'start', 0)]},
 ];
 
 const VISUAL_TYPES = PRIMITIVES.map((p, t) => t).filter((t) => t > 0 && !PRIMITIVES[t].control);
 const CONTROL_TYPES = PRIMITIVES.map((p, t) => t).filter((t) => PRIMITIVES[t].control);
 const LAST_TYPE_BEFORE_3_1 = 17;  // older components do not tell which types they have
 const WHEN = 18;
+const COUNTDOWN = 24;
 const DEFAULT_COLORS = [[255, 255, 255], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
 const DEFAULT_ZONES = {t1: 33, t2: 66, c: [[0, 255, 0], [255, 255, 0], [255, 0, 0]]};
 
@@ -237,6 +255,26 @@ const TEXTS = {
     large_every: "A larger mark every (0 = none)",
     normal_size: "Normal marks: extra LEDs on each side",
     large_size: "Larger marks: extra LEDs on each side",
+    repeat: "Repeat",
+    wave: "Wave",
+    countdown: "Countdown",
+    series: "Series",
+    repeat_d: "Repeats the layers below around the ring. One comet becomes three.",
+    wave_d: "Makes all the layers below breathe, blink or follow the value of an entity.",
+    countdown_d: "A ring that empties over a set time. The entity starts it when it turns on and cancels it when it turns off.",
+    series_d: "Sectors coloured from a list of numbers in one entity, such as the energy prices of the day.",
+    copies: "Copies",
+    repeat_mode: "What to repeat",
+    whole_drawing: "The whole drawing, turned",
+    first_slice: "The first slice",
+    mirrored_slice: "The first slice, mirrored",
+    wave_mode: "Mode",
+    breathe: "Breathe",
+    blink: "Blink",
+    follow_entity: "Follow the entity",
+    duration: "Seconds",
+    zones_left: "Colour by percentage left",
+    sectors: "Sectors (0 = as many as the values)",
   },
   it: {
     none: "Vuoto",
@@ -360,6 +398,26 @@ const TEXTS = {
     large_every: "Una tacca grande ogni (0 = nessuna)",
     normal_size: "Tacche normali: LED in più per lato",
     large_size: "Tacche grandi: LED in più per lato",
+    repeat: "Ripeti",
+    wave: "Onda",
+    countdown: "Conto alla rovescia",
+    series: "Serie",
+    repeat_d: "Ripete i livelli sotto lungo l'anello. Una cometa diventa tre.",
+    wave_d: "Fa respirare o lampeggiare tutti i livelli sotto, o ne lega la luminosità a un'entità.",
+    countdown_d: "Un anello che si svuota in un tempo dato. L'entità lo avvia quando si accende e lo annulla quando si spegne.",
+    series_d: "Settori colorati da un elenco di numeri in un'entità, come i prezzi dell'energia della giornata.",
+    copies: "Copie",
+    repeat_mode: "Cosa ripetere",
+    whole_drawing: "Tutto il disegno, ruotato",
+    first_slice: "Il primo spicchio",
+    mirrored_slice: "Il primo spicchio, a specchio",
+    wave_mode: "Modo",
+    breathe: "Respira",
+    blink: "Lampeggia",
+    follow_entity: "Segui l'entità",
+    duration: "Secondi",
+    zones_left: "Colore in base alla percentuale rimasta",
+    sectors: "Settori (0 = quanti i valori)",
   },
   fr: {
     none: "Vide",
@@ -483,6 +541,26 @@ const TEXTS = {
     large_every: "Un grand repère tous les (0 = aucun)",
     normal_size: "Repères normaux : LED en plus de chaque côté",
     large_size: "Grands repères : LED en plus de chaque côté",
+    repeat: "Répéter",
+    wave: "Onde",
+    countdown: "Compte à rebours",
+    series: "Série",
+    repeat_d: "Répète les calques du dessous autour de l'anneau. Une comète en devient trois.",
+    wave_d: "Fait respirer ou clignoter tous les calques du dessous, ou lie leur luminosité à une entité.",
+    countdown_d: "Un anneau qui se vide en un temps donné. L'entité le lance en s'activant et l'annule en se désactivant.",
+    series_d: "Des secteurs colorés selon une liste de nombres dans une entité, comme les prix de l'énergie du jour.",
+    copies: "Copies",
+    repeat_mode: "Que répéter",
+    whole_drawing: "Tout le dessin, tourné",
+    first_slice: "La première part",
+    mirrored_slice: "La première part, en miroir",
+    wave_mode: "Mode",
+    breathe: "Respirer",
+    blink: "Clignoter",
+    follow_entity: "Suivre l'entité",
+    duration: "Secondes",
+    zones_left: "Couleur selon le pourcentage restant",
+    sectors: "Secteurs (0 = autant que de valeurs)",
   },
   es: {
     none: "Vacía",
@@ -606,6 +684,26 @@ const TEXTS = {
     large_every: "Una marca grande cada (0 = ninguna)",
     normal_size: "Marcas normales: LED extra por lado",
     large_size: "Marcas grandes: LED extra por lado",
+    repeat: "Repetir",
+    wave: "Onda",
+    countdown: "Cuenta atrás",
+    series: "Serie",
+    repeat_d: "Repite las capas de abajo alrededor del anillo. Un cometa se convierte en tres.",
+    wave_d: "Hace respirar o parpadear todas las capas de abajo, o vincula su brillo a una entidad.",
+    countdown_d: "Un anillo que se vacía en un tiempo dado. La entidad lo inicia al encenderse y lo cancela al apagarse.",
+    series_d: "Sectores coloreados según una lista de números en una entidad, como los precios de la energía del día.",
+    copies: "Copias",
+    repeat_mode: "Qué repetir",
+    whole_drawing: "Todo el dibujo, girado",
+    first_slice: "La primera porción",
+    mirrored_slice: "La primera porción, en espejo",
+    wave_mode: "Modo",
+    breathe: "Respirar",
+    blink: "Parpadear",
+    follow_entity: "Seguir la entidad",
+    duration: "Segundos",
+    zones_left: "Color según el porcentaje restante",
+    sectors: "Sectores (0 = tantos como valores)",
   },
   de: {
     none: "Leer",
@@ -729,6 +827,26 @@ const TEXTS = {
     large_every: "Großer Strich alle (0 = keiner)",
     normal_size: "Normale Striche: zusätzliche LEDs je Seite",
     large_size: "Große Striche: zusätzliche LEDs je Seite",
+    repeat: "Wiederholen",
+    wave: "Welle",
+    countdown: "Countdown",
+    series: "Reihe",
+    repeat_d: "Wiederholt die unteren Ebenen auf dem Ring. Aus einem Kometen werden drei.",
+    wave_d: "Lässt alle unteren Ebenen atmen oder blinken oder bindet ihre Helligkeit an eine Entität.",
+    countdown_d: "Ein Ring, der sich in einer festen Zeit leert. Die Entität startet ihn beim Einschalten und bricht ihn beim Ausschalten ab.",
+    series_d: "Sektoren, gefärbt nach einer Zahlenliste in einer Entität, etwa den Strompreisen des Tages.",
+    copies: "Kopien",
+    repeat_mode: "Was wiederholen",
+    whole_drawing: "Die ganze Zeichnung, gedreht",
+    first_slice: "Das erste Stück",
+    mirrored_slice: "Das erste Stück, gespiegelt",
+    wave_mode: "Modus",
+    breathe: "Atmen",
+    blink: "Blinken",
+    follow_entity: "Der Entität folgen",
+    duration: "Sekunden",
+    zones_left: "Farbe nach verbleibendem Prozentsatz",
+    sectors: "Sektoren (0 = so viele wie Werte)",
   },
 };
 
@@ -745,7 +863,9 @@ const LedEngine = {
    * Colours of one ring.
    * @param {Object[]} layers  Layers as in the profile JSON (t, c, p, int, eid, hv, vn, vx, th),
    *                           with valid = false if the entity has no valid value and,
-   *                           for a When, on = true while it shows its layers
+   *                           for a When, on = true while it shows its layers,
+   *                           for a Countdown, left = 1 → 0 while it runs,
+   *                           for a Series, state = the list of numbers
    * @param {number} n         Number of LEDs
    * @param {number} now       Time in ms, for the animated primitives
    * @returns {number[][]}     One [r,g,b] per LED
@@ -779,8 +899,8 @@ const LedEngine = {
     const mapped = max === min ? 0 : Math.min(1, Math.max(0, (value - min) / (max - min)));
     const dim = (c) => (c || [0, 0, 0]).map((v) => Math.floor(v * (layer.int ?? 255) / 255));
     const th = layer.th || {};
-    const zone = value < (th.t1 ?? 33) ? 0 : value < (th.t2 ?? 66) ? 1 : 2;
-    const zoneColor = dim((th.c || DEFAULT_ZONES.c)[zone]);
+    const zoneOf = (v) => dim((th.c || DEFAULT_ZONES.c)[v < (th.t1 ?? 33) ? 0 : v < (th.t2 ?? 66) ? 1 : 2]);
+    const zoneColor = zoneOf(value);
     return {
       p: (i, fallback = 0) => p[i] ?? fallback,
       raw: value,
@@ -788,6 +908,10 @@ const LedEngine = {
       angle: mapped * 360,
       fraction: layer.valid === false ? 0 : mapped,  // types 18+: nothing without a valid value
       zoneColor,
+      zoneOf,
+      zones: !!th.on,
+      left: layer.left || 0,
+      values: layer.valid === false ? [] : seriesValues(layer.state),
       hasColor: (i) => !!layer.c?.[i]?.some((x) => x > 0),
       plain: (i) => dim((layer.c || DEFAULT_COLORS)[i]),
       color: (i = 0) => (th.on && layer.eid ? zoneColor : dim((layer.c || DEFAULT_COLORS)[i])),
@@ -910,6 +1034,51 @@ const LedEngine = {
         }
       }
     },
+    repeat(leds, v, n) {
+      const copies = Math.max(1, Math.trunc(v.p(0, 2))), mode = Math.trunc(v.p(1)), below = [...leds];
+      const start = (k) => Math.floor(k * n / copies);
+      if (mode === 0) {
+        // Where the copies meet, the original wins, then the first copy
+        for (let i = 0; i < n; i++) {
+          for (let k = 0; k < copies; k++) {
+            const c = below[(i - start(k) + n) % n];
+            if (c.some((x) => x > 0)) { leds[i] = c; break; }
+          }
+        }
+        return;
+      }
+      for (let k = 1; k < copies; k++) {
+        const length = start(k + 1) - start(k);
+        for (let i = 0; i < length; i++) {
+          const from = mode === 2 && k % 2 ? length - 1 - i : i;
+          leds[start(k) + i] = below[Math.min(from, Math.max(1, start(1)) - 1)];
+        }
+      }
+    },
+    wave(leds, v, n, now) {
+      const mode = Math.trunc(v.p(0)), period = 60000 / Math.max(1, v.p(1, 30));
+      const phase = now % period / period;
+      const wave = mode === 2 ? (v.bound ? v.fraction : 0)
+        : mode === 1 ? (phase < 0.5 ? 1 : 0) : 0.5 + 0.5 * Math.sin(phase * 2 * Math.PI);
+      const level = v.p(2) + (v.p(3) - v.p(2)) * wave;
+      leds.forEach((c, i) => { leds[i] = c.map((x) => Math.trunc(x * level)); });
+    },
+    countdown(leds, v, n) {
+      if (v.left <= 0) return;
+      const color = v.zones ? v.zoneOf(v.left * 100) : v.plain(0);
+      const start = v.led(v.p(1)), lit = Math.min(n, Math.ceil(v.left * n));
+      // Clockwise, the LEDs left are the last ones before the start
+      for (let i = 0; i < lit; i++) leds[(start + (v.p(2) >= 1 ? i : n - 1 - i)) % n] = color;
+    },
+    series(leds, v, n) {
+      const sectors = v.p(0) > 0 ? Math.trunc(v.p(0)) : v.values.length, start = v.led(v.p(1));
+      v.values.slice(0, sectors).forEach((value, s) => {
+        if (value === null) return;  // missing: as drawn below
+        for (let i = Math.floor(s * n / sectors); i < Math.floor((s + 1) * n / sectors); i++) {
+          leds[(start + i) % n] = v.zoneOf(value);
+        }
+      });
+    },
   },
 
   hue(h, value) {
@@ -930,6 +1099,26 @@ function stateValue(state) {
   if (state === undefined || state === 'unavailable' || state === 'unknown') return {value: -1, valid: false};
   const number = state.trim() === '' ? NaN : Number(state);
   return {value: Number.isFinite(number) ? number : STATE_VALUES[state] ?? 0, valid: true};
+}
+
+/// The numbers of a Series, at most 48, with null for the missing or unreadable ones.
+function seriesValues(state) {
+  if (state === undefined) return [];
+  return state.split(',').slice(0, 48).map((item) => {
+    const text = item.replace(/^[ [\]]+|[ [\]]+$/g, '');
+    return text === '' || !Number.isFinite(Number(text)) ? null : Number(text);
+  });
+}
+
+/**
+ * Part of a Countdown that is left, 1 → 0; 0 if it is not running. The board
+ * starts it when the entity turns on, and Home Assistant knows when that was.
+ */
+function countdownLeft(layer, stateObject, now) {
+  const on = stateObject && (stateValue(stateObject.state).value >= 0.5 || stateObject.state === 'active');
+  if (!on) return 0;
+  const elapsed = Math.max(0, now - Date.parse(stateObject.last_changed));
+  return Math.max(0, 1 - elapsed / ((layer.p?.[0] || 60) * 1000));
 }
 
 /**
@@ -973,6 +1162,9 @@ const swell = (t) => Math.min(1, 1.25 * (1 - Math.abs(2 * t - 1)));
 const bound = {eid: 'demo'};
 const CLOCK = [{t: 1, c: [[255, 60, 60]], p: [300, 2]}, {t: 1, c: [[60, 220, 120]], p: [60, 1]}];
 
+// Prices of a day, hour by hour
+const DEMO_PRICES = '.12,.11,.1,.1,.11,.14,.19,.26,.28,.22,.17,.14,.12,.11,.12,.14,.2,.27,.31,.3,.26,.21,.17,.13';
+
 // Layers of each demonstration at time t (0–1 of the loop)
 const DEMOS = {
   dot: (t) => [{t: 1, c: [[255, 170, 0]], p: [0, 1], ...bound, hv: t * 100}],
@@ -1000,6 +1192,11 @@ const DEMOS = {
   rotate: () => [{t: 5, c: [[0, 60, 160], [0, 220, 255]], p: [300, 0]}, {t: 1, c: [[255, 200, 0]], p: [180, 1]},
     {t: 20, p: [0, 15]}],
   ticks: (t) => [{t: 21, c: [[150, 160, 220], [255, 200, 0]], p: [[4, 0, 0, 0], [8, 2, 0, 1], [12, 3, 0, 1]][Math.floor(t * 3)]}],
+  repeat: (t) => [{t: 12, c: [[0, 255, 200]], p: [15, 9, 0]}, {t: 22, p: [t < 0.5 ? 2 : 3]}],
+  wave: () => [{t: 5, c: [[255, 60, 0], [120, 0, 255]], p: [0, 360]}, {t: 23, p: [0, 30, 0.08, 1]}],
+  countdown: (t) => [{t: 24, p: [60], left: 1 - t, th: {on: 1, ...PRIMITIVES[24].thresholds}}],
+  series: (t) => [{t: 25, p: [], state: DEMO_PRICES, th: {on: 1, t1: 0.15, t2: 0.25, c: DEFAULT_ZONES.c}, int: 170},
+    {t: 1, c: [[255, 255, 255]], p: [Math.floor(t * 24) * 15 + 7.5, 0]}],
 };
 
 // A part of the drawing shown only from a to b of the loop. Without movement
@@ -1207,6 +1404,7 @@ class TheCircleCard extends HTMLElement {
           const {value, valid} = stateValue(state);
           layer.hv = value;
           layer.valid = valid;
+          layer.state = state;  // the list of a Series
         }
       }
     }
@@ -1304,7 +1502,14 @@ class TheCircleCard extends HTMLElement {
       ctx.stroke();
       const layers = this._profileCfg?.s?.find((x) => x.i === s)?.l;
       if (!layers?.length) return;
-      for (const layer of layers) if (layer.t === WHEN) layer.on = this._isWhenOn(s, layer, now);
+      for (const layer of layers) {
+        if (layer.t === WHEN) layer.on = this._isWhenOn(s, layer, now);
+        if (layer.t === COUNTDOWN) {
+          const edited = s === this._selStrip && layer.i === this._selLayer;
+          // While it is edited and does not run, show how it looks
+          layer.left = countdownLeft(layer, this._hass.states[layer.eid], now) || (edited ? 0.7 : 0);
+        }
+      }
       LedEngine.render(layers, n, now).forEach((c, i) => {
         if (!c[0] && !c[1] && !c[2]) return;
         const a = (i / n) * 2 * Math.PI - Math.PI / 2;
@@ -1440,7 +1645,8 @@ class TheCircleCard extends HTMLElement {
       eid: saved?.eid || '',
       vn: saved?.vn ?? 0,
       vx: saved?.vx ?? 100,
-      th: {on: 0, ...structuredClone(DEFAULT_ZONES), ...structuredClone(saved?.th || {})},
+      th: {on: 0, ...structuredClone(PRIMITIVES[type]?.thresholds || DEFAULT_ZONES),
+        ...structuredClone((keep || !PRIMITIVES[type]?.thresholds ? saved?.th : null) || {})},
     };
     if (PRIMITIVES[type]?.zones === 'always') this._draft.th.on = 1;
   }
@@ -1504,8 +1710,9 @@ class TheCircleCard extends HTMLElement {
         this._draft.c.slice(0, used).map((c, i) => this._colorInput(`c${i}`, c, `${this._t('color')} ${i + 1}`)).join('')}</div>`;
     }
     if (!compose) html += this._slider(this._t('brightness'), 'int', this._draft.int, {min: 0, max: 255, step: 1});
-    if (entity) html += this._entityField();
-    if (entity && entity !== 'state') {
+    const bindable = entity && (PRIMITIVES[type].usesEntity?.(this._draft.p) ?? true);
+    if (bindable) html += this._entityField();
+    if (bindable && entity !== 'state') {
       html += `<div class="editor-row"><label>${this._t('from')}</label>
         ${this._number('vn', this._draft.vn, this._t('from'))}<span class="hint">${this._t('to')}</span>
         ${this._number('vx', this._draft.vx, this._t('to'))}</div>`;
@@ -1513,7 +1720,7 @@ class TheCircleCard extends HTMLElement {
     if (zones) {
       if (zones !== 'always') {
         html += `<div class="editor-row"><label><input type="checkbox" data-set="zones" ${th.on ? 'checked' : ''}/>
-          ${this._t('zones')}</label></div>`;
+          ${this._t(PRIMITIVES[type].zonesText || 'zones')}</label></div>`;
       }
       if (th.on) {
         html += `<div class="editor-row">${this._colorInput('z0', th.c[0], this._t('below'))}
@@ -1618,7 +1825,9 @@ class TheCircleCard extends HTMLElement {
     else d[set] = number;  // int, vn, vx
     if (el.type === 'range') el.nextElementSibling.textContent = el.value;
     // These show or hide other fields
-    if (set === 'zones' || (d.t === 3 && set === 'p2') || (d.t === WHEN && set === 'p1')) this._render();
+    const {params, usesEntity} = PRIMITIVES[d.t];
+    if (set === 'zones' || (d.t === 3 && set === 'p2') ||
+      (el.tagName === 'SELECT' && (usesEntity || params.some((p) => p.only)))) this._render();
   }
 
   async _act(action) {
@@ -1650,7 +1859,7 @@ class TheCircleCard extends HTMLElement {
 
   async _applyLayer(at) {
     const d = structuredClone(this._draft);
-    const {colors, entity, params} = PRIMITIVES[d.t];
+    const {colors, entity, usesEntity, params} = PRIMITIVES[d.t];
     // A box accepts any number: keep it in the range
     for (const {k, field, min = -Infinity, max = Infinity} of params) {
       if (field) d.p[Number(k[1])] = Math.min(max, Math.max(min, d.p[Number(k[1])]));
@@ -1659,7 +1868,7 @@ class TheCircleCard extends HTMLElement {
       ...at, type: d.t,
       color_r: d.c[0][0], color_g: d.c[0][1], color_b: d.c[0][2],
       param0: d.p[0], param1: d.p[1], param2: d.p[2], param3: d.p[3],
-      entity_id: entity ? d.eid : '', value_min: d.vn, value_max: d.vx, intensity: d.int,
+      entity_id: entity && (usesEntity?.(d.p) ?? true) ? d.eid : '', value_min: d.vn, value_max: d.vx, intensity: d.int,
     });
     if (!done) return;
     // configure_layer creates the layer from scratch, with one colour and no thresholds
@@ -1771,7 +1980,7 @@ class TheCircleCard extends HTMLElement {
 // ═══════════════════════════════════════════════════════════════════════════
 
 // For tools/make-animations.mjs and the tests
-TheCircleCard.drawing = {PRIMITIVES, TEXTS, DEMOS, LedEngine, WhenWatch, demoSvg, heroSvg};
+TheCircleCard.drawing = {PRIMITIVES, TEXTS, DEMOS, LedEngine, WhenWatch, seriesValues, demoSvg, heroSvg};
 
 customElements.define('the-circle-card', TheCircleCard);
 
