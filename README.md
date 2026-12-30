@@ -11,7 +11,7 @@ Lovelace card for the [The Circle](https://github.com/dvbit/the-circle) ESPHome 
 - Draws the rings as the board draws them, layer by layer.
 - Selects, activates and renames the 10 profiles.
 - Edits every layer: primitive, parameters, up to four colours, brightness, entity, and colours that change with the value.
-- Edits the rules of a profile: buzzer, light, radar and presence.
+- Edits the rules of a profile: buzzer, light, radar, presence and activation.
 - Shows an animation of each primitive where you choose it. If your device asks for reduced motion, it shows a still picture.
 - Speaks English, French, Italian, Spanish and German, following the language of Home Assistant.
 
@@ -23,6 +23,7 @@ Lovelace card for the [The Circle](https://github.com/dvbit/the-circle) ESPHome 
 - The Circle component **3.0 or later** for 10 layers per ring. With an earlier one the card shows 6.
 - The Circle component **3.1 or later** for When, Mask, Rotate and Ticks. With an earlier one the card does not offer them.
 - The Circle component **3.2 or later** for Repeat, Wave, Countdown and Series.
+- The Circle component **3.3 or later** for the rule Activate profile. With an earlier one the card does not offer it.
 
 ## Installation
 
@@ -63,7 +64,7 @@ device: the_circle
 A **profile** is a complete picture for all the rings. There are 10 and one is shown at a time. Each profile has:
 
 - for each **ring** (Inner Aura, Outer Aura and the optional Inner Glow), up to 10 **layers**;
-- up to four **rules**, which apply to the whole profile: a sound, and three conditions to show it.
+- up to five **rules**, which apply to the whole profile: a sound, three conditions to show it, and a sensor that calls it up.
 
 A layer holds one **primitive**: a simple drawing, such as a dot or a bar, or a change to other layers, such as a rotation. It has its own parameters, colours and brightness, and can follow an entity of Home Assistant.
 
@@ -139,6 +140,8 @@ It replaces the first colour of the layer, and works with Dot, Arc, Trail, Solid
 
 Rules belong to the profile, not to a ring. The light, radar and presence rules must all be true, otherwise every ring stays dark. The buzzer rule only plays a sound and only for the profile that is shown.
 
+The activation rule is different: it works for every profile, also those not shown. When its sensor turns on, its profile takes the place of the one on the rings, and then gives it back.
+
 ## Making a profile
 
 For example, the hour hand of a clock:
@@ -155,7 +158,7 @@ In the preview, When shows its layers as on the board, and always while you edit
 
 ## Primitives
 
-There are 21 primitives for the layers and 4 rules. Click a name for its settings and examples.
+There are 21 primitives for the layers and 5 rules. Click a name for its settings and examples.
 
 **Shapes**
 
@@ -806,6 +809,41 @@ Example: **Only when the living room is occupied**
 
 - Presence rule. Entity: `binary_sensor.living_room_occupancy`
 
+#### Activate profile
+
+![Activate profile](images/activate_profile.svg)
+
+Shows its profile when a binary sensor turns on, whatever profile is shown at that moment.
+
+**Go back** decides when the previous profile returns: after the seconds you set, or when the sensor turns off. In the second case there is no time to set. With 0 seconds the profile stays.
+
+- The rule starts when the sensor goes from off to on. If it turns on again before the end, the time restarts.
+- If two rules are in progress, the last one started is shown. When it ends, the other one comes back, if it is still in progress.
+- If you choose a profile yourself, or an automation does, it stays, and the rules in progress are cancelled. They start again the next time their sensor turns on.
+- A sensor that is already on when the board restarts does not start the rule. An unavailable sensor changes nothing.
+- The other rules of the profile still count: if its light rule is not met, the rings stay dark.
+- Saving the profiles while a rule is in progress keeps the previous one as the profile to show after a restart.
+
+The rule needs firmware 3.3 and card 2.3, and a sensor whose states are on and off.
+
+Example: **Show the profile for 30 seconds when someone rings**
+
+**Rules for the profile**
+
+- Activate profile. Go back: **After a time**, seconds: **30**, entity: `binary_sensor.doorbell_ringing`
+
+Example: **Show the profile as long as the TV is on**
+
+**Rules for the profile**
+
+- Activate profile. Go back: **When the sensor turns off**, entity: `binary_sensor.tv_on`
+
+Example: **In the evening, switch to this profile and stay there**
+
+**Rules for the profile**
+
+- Activate profile. Go back: **After a time**, seconds: **0**, entity: `binary_sensor.evening`
+
 ## Combined profiles
 
 Complete profiles made of several primitives. Follow the tables from layer 1, then click **Save to the board**. In the pictures the outer circle is the Inner Aura, as in the preview of the card, and time runs faster than in real life.
@@ -815,7 +853,7 @@ Complete profiles made of several primitives. Follow the tables from layer 1, th
 | [Evening clock](#evening-clock) | [Energy now](#energy-now) | [Energy prices](#energy-prices) |
 | [Pomodoro timer](#pomodoro-timer) | [Who is home](#who-is-home) | [Pasta timer](#pasta-timer) |
 | [Wind](#wind) | [House and outside temperature](#house-and-outside-temperature) | [Camera intrusion alarm](#camera-intrusion-alarm) |
-| [Air quality](#air-quality) | [Oven and washing machine](#oven-and-washing-machine) |  |
+| [Air quality](#air-quality) | [Oven and washing machine](#oven-and-washing-machine) | [Doorbell](#doorbell) |
 
 ### Evening clock
 
@@ -1045,8 +1083,9 @@ Nine minutes, one mark each. The ring is green, then yellow, and red in the last
 **Rules for the profile**
 
 - Buzzer. Sound **Alarm**, entity `input_boolean.pasta_ready`
+- Activate profile. Go back: **When the sensor turns off**, entity: `binary_sensor.pasta_in_progress`
 
-For another shape, change the seconds, the number of marks and the minutes of the automation. For the last minute in red, set the first limit just above 100 divided by the minutes.
+Turn on `input_boolean.pasta_timer`: the profile appears by itself, and the previous one comes back after the signal. For another shape, change the seconds, the number of marks and the minutes of the automation. For the last minute in red, set the first limit just above 100 divided by the minutes.
 
 <details>
 <summary>Helpers, sensors and automations for Home Assistant</summary>
@@ -1058,6 +1097,14 @@ input_boolean:
   pasta_ready:
     name: Pasta ready
 
+template:
+  - binary_sensor:
+      # On from the start of the timer to the end of the signal
+      - name: Pasta in progress
+        state: >
+          {{ is_state('input_boolean.pasta_timer', 'on')
+             or is_state('input_boolean.pasta_ready', 'on') }}
+
 automation:
   - alias: Pasta - ready
     id: pasta_ready
@@ -1068,12 +1115,13 @@ automation:
         for:
           minutes: 9
     actions:
-      - action: input_boolean.turn_off
-        target:
-          entity_id: input_boolean.pasta_timer
+      # First the signal, then the timer: the profile must not go away in between
       - action: input_boolean.turn_on
         target:
           entity_id: input_boolean.pasta_ready
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.pasta_timer
       - delay:
           minutes: 1
       - action: input_boolean.turn_off
@@ -1193,8 +1241,9 @@ Normally a dim clock. If a camera sees a person while the alarm is armed, red an
 **Rules for the profile**
 
 - Buzzer. Sound **Alarm**, entity `binary_sensor.intrusion`
+- Activate profile. Go back: **After a time**, seconds: **30**, entity: `binary_sensor.intrusion`
 
-Set the four arcs as your cameras are placed around the house. They show a person also when the alarm is off. The rings are a visual sign, not a security system.
+If another profile is shown, this one takes its place for the 30 seconds. Set the four arcs as your cameras are placed around the house. They show a person also when the alarm is off. The rings are a visual sign, not a security system.
 
 <details>
 <summary>Helpers, sensors and automations for Home Assistant</summary>
@@ -1261,35 +1310,68 @@ One ring for each appliance. When one finishes, its ring breathes in green for a
 
 - Buzzer. Sound **Success**, entity `binary_sensor.oven_finished`
 
-### Show a profile only when it is needed
+### Doorbell
 
-An automation can switch profile. This one shows the pasta timer while it runs, then goes back to the clock:
+![Doorbell](images/profile-doorbell.svg)
+
+When someone rings, two blue arcs turn and the buzzer sounds. After 30 seconds the previous profile comes back.
+
+**Inner Aura**
+
+| Layer | Primitive | Settings |
+|:-:|---|---|
+| 1 | **Arc**<br><em>one arc…</em> | Start°: **0**<br>End°: **60**<br>Colour: `#0078ff` |
+| 2 | **Repeat**<br><em>…and its copy opposite</em> | Copies: **2**<br>What to repeat: **The whole drawing, turned** |
+| 3 | **Rotate**<br><em>turns both</em> | Angle°: **0**<br>Turns per minute: **20** |
+
+**Outer Aura**
+
+| Layer | Primitive | Settings |
+|:-:|---|---|
+| 1 | **Pulse** | Cycles per minute: **60**<br>Lowest brightness: **0.1**<br>Highest brightness: **1**<br>Colour: `#ffffff` |
+
+**Rules for the profile**
+
+- Buzzer. Sound **Chime**, entity `binary_sensor.doorbell_ringing`
+- Activate profile. Go back: **After a time**, seconds: **30**, entity: `binary_sensor.doorbell_ringing`
+
+The rule needs a binary sensor. If your doorbell is an event entity, this one turns on for five seconds at every ring. The rings show the profile for 30 seconds in any case.
+
+<details>
+<summary>Helpers, sensors and automations for Home Assistant</summary>
 
 ```yaml
-automation:
-  - alias: The Circle - show the pasta timer
-    id: the_circle_show_pasta
-    triggers:
+template:
+  - triggers:
       - trigger: state
-        entity_id: input_boolean.pasta_timer
-        to: "on"
-    actions:
-      - action: esphome.the_circle_set_profile
-        data:
-          profile_index: 5
-      # Until the signal ends, or 11 minutes if the timer is cancelled
-      - wait_for_trigger:
-          - trigger: state
-            entity_id: input_boolean.pasta_ready
-            to: "off"
-        timeout:
-          minutes: 11
-      - action: esphome.the_circle_set_profile
-        data:
-          profile_index: 0
+        entity_id: event.doorbell
+        not_from:
+          - unavailable
+          - unknown
+        not_to:
+          - unavailable
+          - unknown
+    binary_sensor:
+      - name: Doorbell ringing
+        state: "{{ true }}"
+        auto_off:
+          seconds: 5
 ```
 
-`profile_index` goes from 0 to 9: "Profile 1" is 0.
+</details>
+
+### Show a profile only when it is needed
+
+The rule [Activate profile](#activate-profile) does it without automations, as in the pasta timer, the cameras and the doorbell.
+
+For a condition that is not a binary sensor, make a [template binary sensor](https://www.home-assistant.io/integrations/template/). This one is on in the evening:
+
+```yaml
+template:
+  - binary_sensor:
+      - name: Evening
+        state: "{{ now().hour >= 20 }}"
+```
 
 ## Development
 

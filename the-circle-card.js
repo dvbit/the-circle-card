@@ -6,7 +6,7 @@
  *   - Profile selector with rename
  *   - Visual layer editor, up to 10 layers per ring
  *   - An animation and a short description for every primitive
- *   - Control layer editor (buzzer, lux, mmWave and HA presence gates)
+ *   - Control layer editor (buzzer, lux, mmWave and HA presence gates, activation)
  *   - Texts in English, French, Italian, Spanish and German
  *
  * Config:
@@ -14,7 +14,7 @@
  *   profiles_entity: sensor.the_circle_profiles_list
  *   device: the_circle   # ESPHome device name for the action prefix
  *
- * Data flow (component v2.1+; types 18-21 need v3.1, 22-25 v3.2):
+ * Data flow (component v2.1+; types 18-21 need v3.1, 22-25 v3.2, 26 v3.3):
  *   profiles_entity only signals that something changed ({"active":1,"rev":12}).
  *   The JSON itself comes from the actions <device>_get_profiles and
  *   <device>_get_profile, because HA rejects states over 255 characters.
@@ -23,7 +23,7 @@
  * Ref: docs/SPEC.md in https://github.com/dvbit/the-circle
  */
 
-const CARD_VERSION = '2.2.2';
+const CARD_VERSION = '2.3';
 console.info(`[the-circle-card] version ${CARD_VERSION}`);
 
 // Escape text that goes into the HTML templates (names, entity ids).
@@ -113,6 +113,11 @@ const PRIMITIVES = [
      angle('p1', 'start', 0), direction('p2')]},
   {key: 'series', entity: 'state', zones: 'always', colors: 0, params: [
     {k: 'p0', n: 'sectors', min: 0, max: 48, step: 1, d: 0}, angle('p1', 'start', 0)]},
+  // Rule, since v3.3. The board has one parameter: seconds, or -1 for "when the sensor turns off".
+  // The editor shows it as two fields, see _openDraft() and activationSeconds().
+  {key: 'activate_profile', control: true, entity: true, params: [
+    {k: 'p1', n: 'go_back', d: 0, opts: ['after_seconds', 'sensor_off']},
+    {k: 'p0', n: 'stay_seconds', field: true, step: 'any', min: 0, max: 86400, d: 30, only: (p) => p[1] === 0}]},
 ];
 
 const VISUAL_TYPES = PRIMITIVES.map((p, t) => t).filter((t) => t > 0 && !PRIMITIVES[t].control);
@@ -120,6 +125,10 @@ const CONTROL_TYPES = PRIMITIVES.map((p, t) => t).filter((t) => PRIMITIVES[t].co
 const LAST_TYPE_BEFORE_3_1 = 17;  // older components do not tell which types they have
 const WHEN = 18;
 const COUNTDOWN = 24;
+const ACTIVATE = 26;
+
+/// The parameter of the board for the two fields of an activation rule
+const activationSeconds = ([seconds, goBack]) => (goBack === 1 ? -1 : Math.min(86400, Math.max(0, seconds)));
 const DEFAULT_COLORS = [[255, 255, 255], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
 const DEFAULT_ZONES = {t1: 33, t2: 66, c: [[0, 255, 0], [255, 255, 0], [255, 0, 0]]};
 
@@ -151,6 +160,12 @@ const TEXTS = {
     buzzer: "Buzzer",
     lux_gate: "Light rule",
     mmwave_gate: "Radar rule",
+    activate_profile: "Activate profile",
+    activate_profile_d: "Shows this profile when a sensor turns on, whatever profile is shown. Then it goes back to the previous one.",
+    go_back: "Go back",
+    after_seconds: "After a time",
+    sensor_off: "When the sensor turns off",
+    stay_seconds: "Seconds (0 = it stays)",
     ha_presence_gate: "Presence rule",
     dot_d: "A point at an angle, fixed or set by an entity. Good for clock hands.",
     arc_d: "A lit arc between two angles. An entity can set its length.",
@@ -295,6 +310,12 @@ const TEXTS = {
     buzzer: "Cicalino",
     lux_gate: "Regola luce",
     mmwave_gate: "Regola radar",
+    activate_profile: "Attiva profilo",
+    activate_profile_d: "Mostra questo profilo quando un sensore si accende, qualunque sia quello in mostra. Poi torna al precedente.",
+    go_back: "Ritorno",
+    after_seconds: "Dopo un tempo",
+    sensor_off: "Quando il sensore si spegne",
+    stay_seconds: "Secondi (0 = resta)",
     ha_presence_gate: "Regola presenza",
     dot_d: "Un punto a un angolo, fisso o dato da un'entità. Ideale per le lancette.",
     arc_d: "Un arco acceso tra due angoli. Un'entità può dare la lunghezza.",
@@ -439,6 +460,12 @@ const TEXTS = {
     buzzer: "Buzzer",
     lux_gate: "Règle de lumière",
     mmwave_gate: "Règle radar",
+    activate_profile: "Activer le profil",
+    activate_profile_d: "Affiche ce profil quand un capteur s'active, quel que soit le profil affiché. Puis revient au précédent.",
+    go_back: "Retour",
+    after_seconds: "Après un temps",
+    sensor_off: "Quand le capteur se désactive",
+    stay_seconds: "Secondes (0 = il reste)",
     ha_presence_gate: "Règle de présence",
     dot_d: "Un point à un angle fixe ou donné par une entité. Idéal pour les aiguilles.",
     arc_d: "Un arc allumé entre deux angles. Une entité peut fixer sa longueur.",
@@ -583,6 +610,12 @@ const TEXTS = {
     buzzer: "Zumbador",
     lux_gate: "Regla de luz",
     mmwave_gate: "Regla de radar",
+    activate_profile: "Activar el perfil",
+    activate_profile_d: "Muestra este perfil cuando un sensor se activa, sea cual sea el que se ve. Luego vuelve al anterior.",
+    go_back: "Volver",
+    after_seconds: "Después de un tiempo",
+    sensor_off: "Cuando el sensor se desactiva",
+    stay_seconds: "Segundos (0 = se queda)",
     ha_presence_gate: "Regla de presencia",
     dot_d: "Un punto en un ángulo fijo o dado por una entidad. Ideal para las agujas.",
     arc_d: "Un arco encendido entre dos ángulos. Una entidad puede fijar su longitud.",
@@ -727,6 +760,12 @@ const TEXTS = {
     buzzer: "Summer",
     lux_gate: "Lichtregel",
     mmwave_gate: "Radarregel",
+    activate_profile: "Profil aktivieren",
+    activate_profile_d: "Zeigt dieses Profil, wenn ein Sensor einschaltet, egal welches gerade läuft. Danach kommt das vorherige zurück.",
+    go_back: "Zurück",
+    after_seconds: "Nach einer Zeit",
+    sensor_off: "Wenn der Sensor ausschaltet",
+    stay_seconds: "Sekunden (0 = bleibt)",
     ha_presence_gate: "Anwesenheitsregel",
     dot_d: "Ein Punkt an einem festen oder von einer Entität bestimmten Winkel. Ideal für Uhrzeiger.",
     arc_d: "Ein leuchtender Bogen zwischen zwei Winkeln. Eine Entität kann die Länge bestimmen.",
@@ -1191,6 +1230,8 @@ const DEMOS = {
   lux_gate: (t) => (t >= 0.5 ? CLOCK : []),
   mmwave_gate: (t) => (t >= 0.3 && t < 0.8 ? CLOCK : []),
   ha_presence_gate: (t) => (t >= 0.5 ? CLOCK : []),
+  activate_profile: (t) => (t < 0.3 || t >= 0.8 ? CLOCK
+    : [{t: 3, c: [[255, 120, 0]], p: [0, 360 * (1 - (t - 0.3) / 0.5)]}, {t: 21, c: [[255, 255, 255]], p: [9, 0, 0, 0]}]),
   // Composition: the lower layers and what the primitive makes of them
   when: (t) => [...CLOCK, {t: 18, p: [1, 4], on: t >= 0.4 && t < 0.8}, {t: 10, c: [[255, 40, 40]], p: [2.5, 0.5]}],
   mask: (t) => [{t: 9, p: [15]}, {t: 19, p: [], ...bound, hv: 100 * swell(t)}],
@@ -1246,6 +1287,13 @@ const DEMO_SYMBOLS = {
     '<path d="M100 62l38 32h-8v36H70V94h-8z" fill="none" stroke="#8f95d9" stroke-width="5" stroke-linejoin="round"/>' +
     during(0.5, 1, live, '', person(100, 110)),
 };
+
+// A switch that turns on, and off again
+DEMO_SYMBOLS.activate_profile = (live) =>
+  '<rect x="68" y="82" width="64" height="36" rx="18" fill="#4a4e78"/>' +
+  during(0.3, 0.8, live, 'fill="#ffb020"', '<rect x="68" y="82" width="64" height="36" rx="18"/>') +
+  `<circle cx="${live ? 86 : 114}" cy="100" r="13" fill="#fff">${
+    live ? animate('cx', [0, 0.27, 0.31, 0.77, 0.81, 1], [86, 86, 114, 114, 86, 86]) : ''}</circle>`;
 
 DEMO_SYMBOLS.when = (live) => DEMO_BELL(live, 0.4) +
   during(0.4, 0.6, live, 'fill="none" stroke="#ffb020" stroke-width="4" stroke-linecap="round"',
@@ -1629,7 +1677,9 @@ class TheCircleCard extends HTMLElement {
 
   _renderControlLayers() {
     let html = `<div class="section-title">${this._t('rules')}</div><div class="layers">`;
+    const known = this._profiles?.types ?? LAST_TYPE_BEFORE_3_1;
     CONTROL_TYPES.forEach((type, c) => {
+      if (type > known) return;  // the board does not have this rule yet
       const saved = this._findControl(c);
       const selected = c === this._selCtrl;
       html += this._row('data-ctrl', c, saved ? '✓' : '', type, null, selected);
@@ -1661,6 +1711,7 @@ class TheCircleCard extends HTMLElement {
         ...structuredClone((keep || !PRIMITIVES[type]?.thresholds ? saved?.th : null) || {})},
     };
     if (PRIMITIVES[type]?.zones === 'always') this._draft.th.on = 1;
+    if (type === ACTIVATE && this._draft.p[0] < 0) this._draft.p = [30, 1, 0, 0];
   }
 
   _renderHead(type, chooser) {
@@ -1854,7 +1905,8 @@ class TheCircleCard extends HTMLElement {
       case 'clear': this._closeEditor(); this._render(); return this._callService('clear_layer', at);
       case 'apply-ctrl': return this._callService('configure_control_layer', {
         profile: at.profile, slot: this._selCtrl, type: this._draft.t,
-        param0: this._draft.p[0], entity_id: this._draft.eid});
+        param0: this._draft.t === ACTIVATE ? activationSeconds(this._draft.p) : this._draft.p[0],
+        entity_id: this._draft.eid});
       case 'clear-ctrl': {
         const slot = this._selCtrl;
         this._closeEditor();
