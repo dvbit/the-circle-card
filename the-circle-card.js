@@ -23,7 +23,7 @@
  * Ref: docs/SPEC.md in https://github.com/dvbit/the-circle
  */
 
-const CARD_VERSION = '2.3';
+const CARD_VERSION = '2.4';
 console.info(`[the-circle-card] version ${CARD_VERSION}`);
 
 // Escape text that goes into the HTML templates (names, entity ids).
@@ -113,11 +113,13 @@ const PRIMITIVES = [
      angle('p1', 'start', 0), direction('p2')]},
   {key: 'series', entity: 'state', zones: 'always', colors: 0, params: [
     {k: 'p0', n: 'sectors', min: 0, max: 48, step: 1, d: 0}, angle('p1', 'start', 0)]},
-  // Rule, since v3.3. The board has one parameter: seconds, or -1 for "when the sensor turns off".
-  // The editor shows it as two fields, see _openDraft() and activationSeconds().
+  // Rule, since v3.3; the trigger since v3.4. The board has two parameters: seconds, or -1 for
+  // "when the sensor changes again", and the trigger. The editor shows three fields, see
+  // _openDraft() and activationSeconds().
   {key: 'activate_profile', control: true, entity: true, params: [
-    {k: 'p1', n: 'go_back', d: 0, opts: ['after_seconds', 'sensor_off']},
-    {k: 'p0', n: 'stay_seconds', field: true, step: 'any', min: 0, max: 86400, d: 30, only: (p) => p[1] === 0}]},
+    {k: 'p2', n: 'starts_when', d: 0, opts: ['turns_on', 'turns_off', 'on_or_off'], triggers: true},
+    {k: 'p1', n: 'go_back', d: 0, opts: ['after_seconds', 'sensor_back'], only: (p) => p[2] !== ANY_CHANGE},
+    {k: 'p0', n: 'stay_seconds', field: true, step: 'any', min: 0, max: 86400, d: 30, only: (p) => p[1] === 0 || p[2] === ANY_CHANGE}]},
 ];
 
 const VISUAL_TYPES = PRIMITIVES.map((p, t) => t).filter((t) => t > 0 && !PRIMITIVES[t].control);
@@ -126,9 +128,10 @@ const LAST_TYPE_BEFORE_3_1 = 17;  // older components do not tell which types th
 const WHEN = 18;
 const COUNTDOWN = 24;
 const ACTIVATE = 26;
+const ANY_CHANGE = 2;  // trigger of the activation rule without a way back: only the time counts
 
-/// The parameter of the board for the two fields of an activation rule
-const activationSeconds = ([seconds, goBack]) => (goBack === 1 ? -1 : Math.min(86400, Math.max(0, seconds)));
+/// The seconds for the board from the fields of an activation rule
+const activationSeconds = ([seconds, goBack, trigger]) => (goBack === 1 && trigger !== ANY_CHANGE ? -1 : Math.min(86400, Math.max(0, seconds)));
 const DEFAULT_COLORS = [[255, 255, 255], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
 const DEFAULT_ZONES = {t1: 33, t2: 66, c: [[0, 255, 0], [255, 255, 0], [255, 0, 0]]};
 
@@ -161,10 +164,14 @@ const TEXTS = {
     lux_gate: "Light rule",
     mmwave_gate: "Radar rule",
     activate_profile: "Activate profile",
-    activate_profile_d: "Shows this profile when a sensor turns on, whatever profile is shown. Then it goes back to the previous one.",
+    activate_profile_d: "Shows this profile when a sensor turns on, turns off or changes, whatever profile is shown. Then it can go back to the previous one.",
+    starts_when: "Starts when the sensor",
+    turns_on: "Turns on",
+    turns_off: "Turns off",
+    on_or_off: "Changes",
     go_back: "Go back",
     after_seconds: "After a time",
-    sensor_off: "When the sensor turns off",
+    sensor_back: "When the sensor changes again",
     stay_seconds: "Seconds (0 = it stays)",
     ha_presence_gate: "Presence rule",
     dot_d: "A point at an angle, fixed or set by an entity. Good for clock hands.",
@@ -311,10 +318,14 @@ const TEXTS = {
     lux_gate: "Regola luce",
     mmwave_gate: "Regola radar",
     activate_profile: "Attiva profilo",
-    activate_profile_d: "Mostra questo profilo quando un sensore si accende, qualunque sia quello in mostra. Poi torna al precedente.",
+    activate_profile_d: "Mostra questo profilo quando un sensore si accende, si spegne o cambia, qualunque sia quello in mostra. Poi può tornare al precedente.",
+    starts_when: "Parte quando il sensore",
+    turns_on: "Si accende",
+    turns_off: "Si spegne",
+    on_or_off: "Cambia",
     go_back: "Ritorno",
     after_seconds: "Dopo un tempo",
-    sensor_off: "Quando il sensore si spegne",
+    sensor_back: "Quando il sensore cambia di nuovo",
     stay_seconds: "Secondi (0 = resta)",
     ha_presence_gate: "Regola presenza",
     dot_d: "Un punto a un angolo, fisso o dato da un'entità. Ideale per le lancette.",
@@ -461,10 +472,14 @@ const TEXTS = {
     lux_gate: "Règle de lumière",
     mmwave_gate: "Règle radar",
     activate_profile: "Activer le profil",
-    activate_profile_d: "Affiche ce profil quand un capteur s'active, quel que soit le profil affiché. Puis revient au précédent.",
+    activate_profile_d: "Affiche ce profil quand un capteur s'active, se désactive ou change, quel que soit le profil affiché. Peut ensuite revenir au précédent.",
+    starts_when: "Démarre quand le capteur",
+    turns_on: "S'active",
+    turns_off: "Se désactive",
+    on_or_off: "Change",
     go_back: "Retour",
     after_seconds: "Après un temps",
-    sensor_off: "Quand le capteur se désactive",
+    sensor_back: "Quand le capteur change à nouveau",
     stay_seconds: "Secondes (0 = il reste)",
     ha_presence_gate: "Règle de présence",
     dot_d: "Un point à un angle fixe ou donné par une entité. Idéal pour les aiguilles.",
@@ -611,10 +626,14 @@ const TEXTS = {
     lux_gate: "Regla de luz",
     mmwave_gate: "Regla de radar",
     activate_profile: "Activar el perfil",
-    activate_profile_d: "Muestra este perfil cuando un sensor se activa, sea cual sea el que se ve. Luego vuelve al anterior.",
+    activate_profile_d: "Muestra este perfil cuando un sensor se activa, se desactiva o cambia, sea cual sea el que se ve. Luego puede volver al anterior.",
+    starts_when: "Empieza cuando el sensor",
+    turns_on: "Se activa",
+    turns_off: "Se desactiva",
+    on_or_off: "Cambia",
     go_back: "Volver",
     after_seconds: "Después de un tiempo",
-    sensor_off: "Cuando el sensor se desactiva",
+    sensor_back: "Cuando el sensor vuelve a cambiar",
     stay_seconds: "Segundos (0 = se queda)",
     ha_presence_gate: "Regla de presencia",
     dot_d: "Un punto en un ángulo fijo o dado por una entidad. Ideal para las agujas.",
@@ -761,10 +780,14 @@ const TEXTS = {
     lux_gate: "Lichtregel",
     mmwave_gate: "Radarregel",
     activate_profile: "Profil aktivieren",
-    activate_profile_d: "Zeigt dieses Profil, wenn ein Sensor einschaltet, egal welches gerade läuft. Danach kommt das vorherige zurück.",
+    activate_profile_d: "Zeigt dieses Profil, wenn ein Sensor einschaltet, ausschaltet oder sich ändert, egal welches gerade läuft. Danach kann das vorherige zurückkommen.",
+    starts_when: "Startet, wenn der Sensor",
+    turns_on: "Einschaltet",
+    turns_off: "Ausschaltet",
+    on_or_off: "Sich ändert",
     go_back: "Zurück",
     after_seconds: "Nach einer Zeit",
-    sensor_off: "Wenn der Sensor ausschaltet",
+    sensor_back: "Wenn der Sensor sich wieder ändert",
     stay_seconds: "Sekunden (0 = bleibt)",
     ha_presence_gate: "Anwesenheitsregel",
     dot_d: "Ein Punkt an einem festen oder von einer Entität bestimmten Winkel. Ideal für Uhrzeiger.",
@@ -1711,7 +1734,10 @@ class TheCircleCard extends HTMLElement {
         ...structuredClone((keep || !PRIMITIVES[type]?.thresholds ? saved?.th : null) || {})},
     };
     if (PRIMITIVES[type]?.zones === 'always') this._draft.th.on = 1;
-    if (type === ACTIVATE && this._draft.p[0] < 0) this._draft.p = [30, 1, 0, 0];
+    if (type === ACTIVATE && keep) {
+      const [seconds, trigger] = this._draft.p;
+      this._draft.p = [seconds < 0 ? 30 : seconds, seconds < 0 ? 1 : 0, trigger, 0];
+    }
   }
 
   _renderHead(type, chooser) {
@@ -1722,7 +1748,9 @@ class TheCircleCard extends HTMLElement {
   }
 
   _renderParams(type) {
-    return PRIMITIVES[type].params.filter((param) => param.only?.(this._draft.p) ?? true).map((param) => {
+    // Components before 3.4 start the activation rule in one way only
+    const shown = (param) => (param.only?.(this._draft.p) ?? true) && !(param.triggers && !this._profiles?.triggers);
+    return PRIMITIVES[type].params.filter(shown).map((param) => {
       const value = this._draft.p[Number(param.k[1])];
       const name = this._t(param.n);
       if (param.opts) {
@@ -1903,10 +1931,16 @@ class TheCircleCard extends HTMLElement {
         return this._render();
       case 'apply': return this._applyLayer(at);
       case 'clear': this._closeEditor(); this._render(); return this._callService('clear_layer', at);
-      case 'apply-ctrl': return this._callService('configure_control_layer', {
-        profile: at.profile, slot: this._selCtrl, type: this._draft.t,
-        param0: this._draft.t === ACTIVATE ? activationSeconds(this._draft.p) : this._draft.p[0],
-        entity_id: this._draft.eid});
+      case 'apply-ctrl': {
+        const {t, p, eid} = this._draft;
+        const seconds = activationSeconds(p);
+        if (t === ACTIVATE && this._profiles?.triggers) {
+          return this._callService('configure_activate_rule',
+            {profile: at.profile, trigger: p[2], seconds, entity_id: eid});
+        }
+        return this._callService('configure_control_layer', {
+          profile: at.profile, slot: this._selCtrl, type: t, param0: t === ACTIVATE ? seconds : p[0], entity_id: eid});
+      }
       case 'clear-ctrl': {
         const slot = this._selCtrl;
         this._closeEditor();

@@ -23,7 +23,7 @@ Lovelace card for the [The Circle](https://github.com/dvbit/the-circle) ESPHome 
 - The Circle component **3.0 or later** for 10 layers per ring. With an earlier one the card shows 6.
 - The Circle component **3.1 or later** for When, Mask, Rotate and Ticks. With an earlier one the card does not offer them.
 - The Circle component **3.2 or later** for Repeat, Wave, Countdown and Series.
-- The Circle component **3.3 or later** for the rule Activate profile. With an earlier one the card does not offer it.
+- The Circle component **3.3 or later** for the rule Activate profile, **3.4 or later** to choose what starts it. With an earlier one the card does not offer them.
 
 ## Installation
 
@@ -140,7 +140,7 @@ It replaces the first colour of the layer, and works with Dot, Arc, Trail, Solid
 
 Rules belong to the profile, not to a ring. The light, radar and presence rules must all be true, otherwise every ring stays dark. The buzzer rule only plays a sound and only for the profile that is shown.
 
-The activation rule is different: it works for every profile, also those not shown. When its sensor turns on, its profile takes the place of the one on the rings, and then gives it back.
+The activation rule is different: it works for every profile, also those not shown. When its sensor triggers it, its profile takes the place of the one on the rings, and then gives it back.
 
 ## Making a profile
 
@@ -813,37 +813,51 @@ Example: **Only when the living room is occupied**
 
 ![Activate profile](images/activate_profile.svg)
 
-Shows its profile when a binary sensor turns on, whatever profile is shown at that moment.
+Shows its profile when an entity turns on, turns off or changes, whatever profile is shown at that moment. The entity can be a binary sensor, a switch, a light or a helper: anything whose states are on and off.
 
-**Go back** decides when the previous profile returns: after the seconds you set, or when the sensor turns off. In the second case there is no time to set. With 0 seconds the profile stays.
+**Starts when the sensor** decides what starts the rule: the sensor turns on, turns off, or changes either way.
 
-- The rule starts when the sensor goes from off to on. If it turns on again before the end, the time restarts.
+**Go back** decides when the previous profile returns: after the seconds you set, or when the sensor changes again. In the second case there is no time to set. With 0 seconds the profile stays. A rule that starts at every change has only the seconds.
+
+- If the sensor starts the rule again before the end, the time restarts.
 - If two rules are in progress, the last one started is shown. When it ends, the other one comes back, if it is still in progress.
-- If you choose a profile yourself, or an automation does, it stays, and the rules in progress are cancelled. They start again the next time their sensor turns on.
-- A sensor that is already on when the board restarts does not start the rule. An unavailable sensor changes nothing.
+- If you choose a profile yourself, or an automation does, it stays, and the rules in progress are cancelled. They start again the next time their sensor triggers them.
+- The state the sensor already has when the board restarts, or when you create the rule, does not start it. An unavailable sensor changes nothing.
 - The first time you use a sensor, reload the ESPHome integration of the device once: until then the board does not receive it, and the rule does not start.
 - The other rules of the profile still count: if its light rule is not met, the rings stay dark.
 - Saving the profiles while a rule is in progress keeps the previous one as the profile to show after a restart.
 
-The rule needs firmware 3.3 and card 2.3, and a sensor whose states are on and off.
+The rule needs firmware 3.3 and card 2.3. Starting it when the sensor turns off or changes needs firmware 3.4 and card 2.4; rules made before keep starting when it turns on.
 
 Example: **Show the profile for 30 seconds when someone rings**
 
 **Rules for the profile**
 
-- Activate profile. Go back: **After a time**, seconds: **30**, entity: `binary_sensor.doorbell_ringing`
+- Activate profile. Starts when the sensor: **turns on**. Go back: **After a time**, seconds: **30**, entity: `binary_sensor.doorbell_ringing`
 
 Example: **Show the profile as long as the TV is on**
 
 **Rules for the profile**
 
-- Activate profile. Go back: **When the sensor turns off**, entity: `binary_sensor.tv_on`
+- Activate profile. Starts when the sensor: **turns on**. Go back: **When the sensor changes again**, entity: `binary_sensor.tv_on`
 
 Example: **In the evening, switch to this profile and stay there**
 
 **Rules for the profile**
 
-- Activate profile. Go back: **After a time**, seconds: **0**, entity: `binary_sensor.evening`
+- Activate profile. Starts when the sensor: **turns on**. Go back: **After a time**, seconds: **0**, entity: `binary_sensor.evening`
+
+Example: **On an empty profile: rings dark while the lamp is off**
+
+**Rules for the profile**
+
+- Activate profile. Starts when the sensor: **turns off**. Go back: **When the sensor changes again**, entity: `switch.lamp`
+
+Example: **Show the profile for 10 seconds every time the door opens or closes**
+
+**Rules for the profile**
+
+- Activate profile. Starts when the sensor: **changes**. Seconds: **10**, entity: `binary_sensor.front_door`
 
 ## Combined profiles
 
@@ -1084,7 +1098,7 @@ Nine minutes, one mark each. The ring is green, then yellow, and red in the last
 **Rules for the profile**
 
 - Buzzer. Sound **Alarm**, entity `input_boolean.pasta_ready`
-- Activate profile. Go back: **When the sensor turns off**, entity: `binary_sensor.pasta_in_progress`
+- Activate profile. Starts when the sensor: **turns on**. Go back: **When the sensor changes again**, entity: `binary_sensor.pasta_in_progress`
 
 Turn on `input_boolean.pasta_timer`: the profile appears by itself, and the previous one comes back after the signal. For another shape, change the seconds, the number of marks and the minutes of the automation. For the last minute in red, set the first limit just above 100 divided by the minutes.
 
@@ -1242,7 +1256,7 @@ Normally a dim clock. If a camera sees a person while the alarm is armed, red an
 **Rules for the profile**
 
 - Buzzer. Sound **Alarm**, entity `binary_sensor.intrusion`
-- Activate profile. Go back: **After a time**, seconds: **30**, entity: `binary_sensor.intrusion`
+- Activate profile. Starts when the sensor: **turns on**. Go back: **After a time**, seconds: **30**, entity: `binary_sensor.intrusion`
 
 If another profile is shown, this one takes its place for the 30 seconds. Set the four arcs as your cameras are placed around the house. They show a person also when the alarm is off. The rings are a visual sign, not a security system.
 
@@ -1334,7 +1348,7 @@ When someone rings, two blue arcs turn and the buzzer sounds. After 30 seconds t
 **Rules for the profile**
 
 - Buzzer. Sound **Chime**, entity `binary_sensor.doorbell_ringing`
-- Activate profile. Go back: **After a time**, seconds: **30**, entity: `binary_sensor.doorbell_ringing`
+- Activate profile. Starts when the sensor: **turns on**. Go back: **After a time**, seconds: **30**, entity: `binary_sensor.doorbell_ringing`
 
 The rule needs a binary sensor. If your doorbell is an event entity, this one turns on for five seconds at every ring. The rings show the profile for 30 seconds in any case.
 

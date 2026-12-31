@@ -23,7 +23,7 @@ Card Lovelace per il componente ESPHome [The Circle](https://github.com/dvbit/th
 - Componente The Circle **3.0 o successivo** per avere 10 livelli per anello. Con uno precedente la card ne mostra 6.
 - Componente The Circle **3.1 o successivo** per Quando, Maschera, Ruota e Tacche. Con uno precedente la card non le propone.
 - Componente The Circle **3.2 o successivo** per Ripeti, Onda, Conto alla rovescia e Serie.
-- Componente The Circle **3.3 o successivo** per la regola Attiva profilo. Con uno precedente la card non la propone.
+- Componente The Circle **3.3 o successivo** per la regola Attiva profilo, **3.4 o successivo** per scegliere che cosa la fa partire. Con uno precedente la card non li propone.
 
 ## Installazione
 
@@ -140,7 +140,7 @@ Sostituisce il primo colore del livello e funziona con Punto, Arco, Scia, Tinta 
 
 Le regole appartengono al profilo, non a un anello. Quelle di luce, radar e presenza devono essere tutte vere, altrimenti tutti gli anelli restano spenti. La regola del cicalino suona soltanto, e solo per il profilo mostrato.
 
-La regola di attivazione è diversa: vale per tutti i profili, anche per quelli non in mostra. Quando il suo sensore si accende, il suo profilo prende il posto di quello sugli anelli, e poi glielo restituisce.
+La regola di attivazione è diversa: vale per tutti i profili, anche per quelli non in mostra. Quando il suo sensore la attiva, il suo profilo prende il posto di quello sugli anelli, e poi glielo restituisce.
 
 ## Creare un profilo
 
@@ -813,37 +813,51 @@ Esempio: **Solo se il soggiorno è occupato**
 
 ![Attiva profilo](images/activate_profile.svg)
 
-Mostra il suo profilo quando un sensore binario si accende, qualunque sia il profilo in mostra in quel momento.
+Mostra il suo profilo quando un'entità si accende, si spegne o cambia, qualunque sia il profilo in mostra in quel momento. L'entità può essere un sensore binario, un interruttore, una luce o un aiutante: basta che abbia gli stati acceso e spento.
 
-**Ritorno** decide quando torna il profilo precedente: dopo i secondi che imposti, o quando il sensore si spegne. Nel secondo caso non c'è un tempo da impostare. Con 0 secondi il profilo resta.
+**Parte quando il sensore** decide che cosa fa partire la regola: il sensore si accende, si spegne, o cambia in un verso qualsiasi.
 
-- La regola parte quando il sensore passa da spento ad acceso. Se si riaccende prima della fine, il tempo riparte.
+**Ritorno** decide quando torna il profilo precedente: dopo i secondi che imposti, o quando il sensore cambia di nuovo. Nel secondo caso non c'è un tempo da impostare. Con 0 secondi il profilo resta. Una regola che parte a ogni cambio ha solo i secondi.
+
+- Se il sensore fa ripartire la regola prima della fine, il tempo riparte da capo.
 - Se sono in corso due regole, si vede l'ultima partita. Quando finisce torna l'altra, se è ancora in corso.
-- Se scegli tu un profilo, o lo fa un'automazione, quello resta e le regole in corso si annullano. Ripartono alla prossima accensione del loro sensore.
-- Un sensore già acceso quando la scheda si riavvia non fa partire la regola. Un sensore non disponibile non cambia nulla.
+- Se scegli tu un profilo, o lo fa un'automazione, quello resta e le regole in corso si annullano. Ripartono la prossima volta che il loro sensore le attiva.
+- Lo stato che il sensore ha già quando la scheda si riavvia, o quando crei la regola, non la fa partire. Un sensore non disponibile non cambia nulla.
 - La prima volta che usi un sensore, ricarica una volta l'integrazione ESPHome del dispositivo: fino ad allora la scheda non lo riceve e la regola non parte.
 - Le altre regole del profilo valgono ancora: se quella della luce non è soddisfatta, gli anelli restano spenti.
 - Se salvi i profili mentre una regola è in corso, dopo un riavvio torna il profilo precedente.
 
-La regola richiede il firmware 3.3 e la card 2.3, e un sensore con stati acceso e spento.
+La regola richiede il firmware 3.3 e la card 2.3. Per farla partire quando il sensore si spegne o cambia servono il firmware 3.4 e la card 2.4; le regole già create partono ancora quando si accende.
 
 Esempio: **Mostra il profilo per 30 secondi quando suonano**
 
 **Regole del profilo**
 
-- Attiva profilo. Ritorno: **Dopo un tempo**, secondi: **30**, entità: `binary_sensor.doorbell_ringing`
+- Attiva profilo. Parte quando il sensore: **si accende**. Ritorno: **Dopo un tempo**, secondi: **30**, entità: `binary_sensor.doorbell_ringing`
 
 Esempio: **Mostra il profilo finché la TV è accesa**
 
 **Regole del profilo**
 
-- Attiva profilo. Ritorno: **Quando il sensore si spegne**, entità: `binary_sensor.tv_on`
+- Attiva profilo. Parte quando il sensore: **si accende**. Ritorno: **Quando il sensore cambia di nuovo**, entità: `binary_sensor.tv_on`
 
 Esempio: **La sera passa a questo profilo e restaci**
 
 **Regole del profilo**
 
-- Attiva profilo. Ritorno: **Dopo un tempo**, secondi: **0**, entità: `binary_sensor.evening`
+- Attiva profilo. Parte quando il sensore: **si accende**. Ritorno: **Dopo un tempo**, secondi: **0**, entità: `binary_sensor.evening`
+
+Esempio: **Su un profilo vuoto: anelli spenti finché la lampada è spenta**
+
+**Regole del profilo**
+
+- Attiva profilo. Parte quando il sensore: **si spegne**. Ritorno: **Quando il sensore cambia di nuovo**, entità: `switch.lamp`
+
+Esempio: **Mostra il profilo per 10 secondi ogni volta che la porta si apre o si chiude**
+
+**Regole del profilo**
+
+- Attiva profilo. Parte quando il sensore: **cambia**. Secondi: **10**, entità: `binary_sensor.front_door`
 
 ## Profili combinati
 
@@ -1084,7 +1098,7 @@ Nove minuti, una tacca ciascuno. L'anello è verde, poi giallo, e rosso nell'ult
 **Regole del profilo**
 
 - Cicalino. Suono **Allarme**, entità `input_boolean.pasta_ready`
-- Attiva profilo. Ritorno: **Quando il sensore si spegne**, entità: `binary_sensor.pasta_in_progress`
+- Attiva profilo. Parte quando il sensore: **si accende**. Ritorno: **Quando il sensore cambia di nuovo**, entità: `binary_sensor.pasta_in_progress`
 
 Accendi `input_boolean.pasta_timer`: il profilo compare da solo, e quello precedente torna dopo il segnale. Per un altro formato cambia i secondi, il numero di tacche e i minuti dell'automazione. Per avere l'ultimo minuto in rosso, metti il primo limite appena sopra 100 diviso i minuti.
 
@@ -1242,7 +1256,7 @@ Di solito è un orologio tenue. Se una telecamera vede una persona con l'allarme
 **Regole del profilo**
 
 - Cicalino. Suono **Allarme**, entità `binary_sensor.intrusion`
-- Attiva profilo. Ritorno: **Dopo un tempo**, secondi: **30**, entità: `binary_sensor.intrusion`
+- Attiva profilo. Parte quando il sensore: **si accende**. Ritorno: **Dopo un tempo**, secondi: **30**, entità: `binary_sensor.intrusion`
 
 Se è in mostra un altro profilo, questo prende il suo posto per i 30 secondi. Disponi i quattro archi come le telecamere intorno alla casa. Segnalano una persona anche ad allarme spento. Gli anelli sono un segnale visivo, non un impianto di sicurezza.
 
@@ -1334,7 +1348,7 @@ Quando suonano, due archi blu girano e il cicalino suona. Dopo 30 secondi torna 
 **Regole del profilo**
 
 - Cicalino. Suono **Campanello**, entità `binary_sensor.doorbell_ringing`
-- Attiva profilo. Ritorno: **Dopo un tempo**, secondi: **30**, entità: `binary_sensor.doorbell_ringing`
+- Attiva profilo. Parte quando il sensore: **si accende**. Ritorno: **Dopo un tempo**, secondi: **30**, entità: `binary_sensor.doorbell_ringing`
 
 La regola richiede un sensore binario. Se il tuo campanello è un'entità evento, questo si accende per cinque secondi a ogni suonata. Gli anelli mostrano comunque il profilo per 30 secondi.
 
