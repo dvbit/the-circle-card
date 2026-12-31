@@ -15,7 +15,17 @@ Lovelace card for the [The Circle](https://github.com/dvbit/the-circle) ESPHome 
 - Shows an animation of each primitive where you choose it. If your device asks for reduced motion, it shows a still picture.
 - Speaks English, French, Italian, Spanish and German, following the language of Home Assistant.
 
-[Installation](#installation) · [Configuration](#configuration) · [How it works](#how-it-works) · [Making a profile](#making-a-profile) · [Primitives](#primitives) · [Combined profiles](#combined-profiles)
+[Screenshots](#screenshots) · [Installation](#installation) · [Configuration](#configuration) · [How it works](#how-it-works) · [Making a profile](#making-a-profile) · [Primitives](#primitives) · [Combined profiles](#combined-profiles)
+
+## Screenshots
+
+| The card: live rings, profiles, layers and rules | Choosing a primitive |
+|:---:|:---:|
+| ![The card: live rings, profiles, layers and rules](images/screenshots/card-en.png) | ![Choosing a primitive](images/screenshots/primitives-en.png) |
+
+| Editing a layer: a nine-minute countdown | Editing a rule: the doorbell shows its profile for 30 seconds |
+|:---:|:---:|
+| ![Editing a layer: a nine-minute countdown](images/screenshots/layer-en.png) | ![Editing a rule: the doorbell shows its profile for 30 seconds](images/screenshots/rule-en.png) |
 
 ## Requirements
 
@@ -1394,6 +1404,7 @@ The pictures are made with the drawing code of the card:
 
 ```bash
 node tools/make-animations.mjs
+node tools/make-screenshots.mjs   # needs Playwright
 ```
 
 The examples are in `tools/profiles.json`. `tests/` checks that this code draws exactly what the component draws; see the header of `tests/compare.mjs`. The specification is in [docs/SPEC.md](docs/SPEC.md).

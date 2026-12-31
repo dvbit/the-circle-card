@@ -15,7 +15,17 @@ Card Lovelace per il componente ESPHome [The Circle](https://github.com/dvbit/th
 - Mostra un'animazione di ogni primitiva dove la si sceglie. Se il dispositivo chiede meno movimento, mostra un'immagine fissa.
 - Parla inglese, francese, italiano, spagnolo e tedesco, secondo la lingua di Home Assistant.
 
-[Installazione](#installazione) · [Configurazione](#configurazione) · [Come funziona](#come-funziona) · [Creare un profilo](#creare-un-profilo) · [Primitive](#primitive) · [Profili combinati](#profili-combinati)
+[Schermate](#schermate) · [Installazione](#installazione) · [Configurazione](#configurazione) · [Come funziona](#come-funziona) · [Creare un profilo](#creare-un-profilo) · [Primitive](#primitive) · [Profili combinati](#profili-combinati)
+
+## Schermate
+
+| La card: anelli dal vivo, profili, livelli e regole | La scelta di una primitiva |
+|:---:|:---:|
+| ![La card: anelli dal vivo, profili, livelli e regole](images/screenshots/card-it.png) | ![La scelta di una primitiva](images/screenshots/primitives-it.png) |
+
+| Modifica di un livello: un conto alla rovescia di nove minuti | Modifica di una regola: il campanello mostra il suo profilo per 30 secondi |
+|:---:|:---:|
+| ![Modifica di un livello: un conto alla rovescia di nove minuti](images/screenshots/layer-it.png) | ![Modifica di una regola: il campanello mostra il suo profilo per 30 secondi](images/screenshots/rule-it.png) |
 
 ## Requisiti
 
@@ -1394,6 +1404,7 @@ Le immagini sono fatte con il codice di disegno della card:
 
 ```bash
 node tools/make-animations.mjs
+node tools/make-screenshots.mjs   # richiede Playwright
 ```
 
 Gli esempi sono in `tools/profiles.json`. `tests/` controlla che questo codice disegni esattamente ciò che disegna il componente; vedi l'intestazione di `tests/compare.mjs`. La specifica (in inglese) è in [docs/SPEC.md](docs/SPEC.md).
